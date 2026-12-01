@@ -1,8 +1,8 @@
 {
   "username": "Simonsterrific",
   "user_id": null,
-  "since_id": "2112549815561421284",
-  "last_synced_at": "2026-11-01T03:52:42.823114Z",
+  "since_id": "2127442763671339185",
+  "last_synced_at": "2026-12-01T13:47:50.541095Z",
   "sync_method": "twikit",
   "articles": {
     "2060023993152008679": {
@@ -88,6 +88,20 @@
       "content_sha": "862bb721d4b8f0f0",
       "source_url": "https://x.com/Simonsterrific/status/2112549815561421284",
       "synced_at": "2026-11-01T03:52:42.823066Z"
+    },
+    "2119441281038614969": {
+      "filename": "2026-11-08-Why-Voice-Coding-Stops-at-the-Keyboard.md",
+      "published_at": "2026-11-08T14:45:53+00:00",
+      "content_sha": "b4f4c4dc13991aca",
+      "source_url": "https://x.com/Simonsterrific/status/2119441281038614969",
+      "synced_at": "2026-12-01T13:47:48.684445Z"
+    },
+    "2127045063872246093": {
+      "filename": "2026-11-29-Open-Weights-Commercial-License-Shift.md",
+      "published_at": "2026-11-29T14:20:36+00:00",
+      "content_sha": "3f376c5407ad30f1",
+      "source_url": "https://x.com/Simonsterrific/status/2127045063872246093",
+      "synced_at": "2026-12-01T13:47:50.355187Z"
     }
   }
 }
