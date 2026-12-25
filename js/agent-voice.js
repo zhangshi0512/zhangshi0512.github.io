@@ -1,0 +1,1164 @@
+/**
+ * agent-voice.js — Real-time voice mode overlay for Ask Simon (shizhang.github.io)
+ *
+ * Features:
+ * - Streaming sentence-level TTS via backend POST /tts (Edge Neural TTS + CF fallback)
+ * - Browser SpeechSynthesis last-resort fallback
+ * - Pre-cached static voice fillers for low-latency RAG retrieval feel
+ * - Audio-reactive organic fluid orb driven by Web Audio API AnalyserNode
+ * - Instant Barge-in (interrupt) on orb tap, Spacebar, or button click
+ * - Shared conversation history & source popups with agent-chat.js
+ */
+(function () {
+  'use strict';
+
+  function initVoiceModule() {
+    const bridge = window.__SimonChatBridge;
+    if (!bridge) return;
+
+    const panel = bridge.getPanel();
+    const voiceToggleBtn = bridge.getVoiceToggleBtn();
+    const voiceInputBtn = bridge.getVoiceInputBtn();
+    if (!panel || !voiceToggleBtn) return;
+
+    // ─── Styles ──────────────────────────────────────────────
+    const VOICE_STYLE = /*css*/`
+      .ac-drawer.ac-voice-active > .ac-body,
+      .ac-drawer.ac-voice-active > .ac-input-wrap,
+      .ac-drawer.ac-voice-active > .ac-debug {
+        display: none !important;
+      }
+
+      .ac-voice-stage {
+        display: none;
+        flex: 1 1 auto;
+        min-height: 0;
+        position: relative;
+        z-index: 1;
+        flex-direction: column;
+        align-items: center;
+        justify-content: space-between;
+        padding: 18px 20px 16px;
+        gap: 12px;
+        overflow: hidden;
+      }
+      .ac-drawer.ac-voice-active > .ac-voice-stage {
+        display: flex;
+      }
+
+      .ac-voice-topbar {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .ac-voice-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-family: var(--font-body, 'DM Mono', monospace);
+        font-size: 9px;
+        letter-spacing: .16em;
+        text-transform: uppercase;
+        color: var(--fg-dim, oklch(55% 0.006 80));
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid oklch(28% 0.008 55);
+        background: oklch(14% 0.008 55 / 0.7);
+      }
+      .ac-voice-pill-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: oklch(55% 0.006 80);
+        transition: background .25s, box-shadow .25s;
+      }
+      .ac-voice-stage[data-state="listening"] .ac-voice-pill-dot {
+        background: oklch(75% 0.19 150);
+        box-shadow: 0 0 10px oklch(75% 0.19 150 / 0.7);
+      }
+      .ac-voice-stage[data-state="thinking"] .ac-voice-pill-dot,
+      .ac-voice-stage[data-state="speaking"] .ac-voice-pill-dot {
+        background: var(--accent, oklch(72% 0.20 45));
+        box-shadow: 0 0 10px var(--accent, oklch(72% 0.20 45));
+      }
+
+      .ac-voice-toggles {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .ac-voice-chip {
+        background: none;
+        border: 1px solid oklch(28% 0.008 55);
+        color: var(--fg-dim, oklch(55% 0.006 80));
+        font-family: var(--font-body, 'DM Mono', monospace);
+        font-size: 9px;
+        letter-spacing: .08em;
+        text-transform: uppercase;
+        padding: 4px 8px;
+        border-radius: 999px;
+        cursor: pointer;
+        transition: border-color .2s, color .2s, background .2s;
+      }
+      .ac-voice-chip:hover {
+        border-color: var(--accent, oklch(72% 0.20 45));
+        color: var(--fg, oklch(95% 0.008 80));
+      }
+      .ac-voice-chip.active {
+        border-color: var(--accent, oklch(72% 0.20 45));
+        color: var(--accent, oklch(72% 0.20 45));
+        background: oklch(72% 0.20 45 / 0.10);
+      }
+
+      .ac-voice-orb-wrap {
+        position: relative;
+        width: 220px;
+        height: 220px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        user-select: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .ac-voice-orb-canvas {
+        width: 220px;
+        height: 220px;
+        display: block;
+      }
+      .ac-voice-orb-hint {
+        position: absolute;
+        bottom: 6px;
+        font-family: var(--font-display, 'Bebas Neue', sans-serif);
+        font-size: 11px;
+        letter-spacing: .22em;
+        color: var(--fg-dim, oklch(55% 0.006 80));
+        pointer-events: none;
+        text-transform: uppercase;
+        opacity: .85;
+      }
+
+      .ac-voice-caption-box {
+        width: 100%;
+        min-height: 78px;
+        max-height: 140px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        gap: 8px;
+        padding: 0 6px;
+      }
+      .ac-voice-caption {
+        font-family: var(--font-body, 'DM Mono', monospace);
+        font-size: 12px;
+        line-height: 1.65;
+        color: var(--fg, oklch(95% 0.008 80));
+        max-height: 98px;
+        overflow-y: auto;
+        scrollbar-width: none;
+        word-break: break-word;
+      }
+      .ac-voice-caption::-webkit-scrollbar { display: none; }
+      .ac-voice-caption.dim {
+        color: var(--fg-dim, oklch(62% 0.006 80));
+        font-style: italic;
+        font-size: 11px;
+      }
+      .ac-voice-sources {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+
+      .ac-voice-fallback-form {
+        display: none;
+        width: 100%;
+        gap: 8px;
+        align-items: center;
+      }
+      .ac-voice-fallback-form.visible {
+        display: flex;
+      }
+      .ac-voice-fallback-input {
+        flex: 1 1 auto;
+        background: oklch(16% 0.01 55);
+        border: 1px solid oklch(28% 0.008 55);
+        border-radius: 6px;
+        padding: 8px 10px;
+        font-family: var(--font-body, 'DM Mono', monospace);
+        font-size: 11px;
+        color: var(--fg, oklch(95% 0.008 80));
+        outline: none;
+      }
+      .ac-voice-fallback-input:focus {
+        border-color: var(--accent, oklch(72% 0.20 45));
+      }
+
+      .ac-voice-controls {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        padding-top: 6px;
+      }
+      .ac-voice-ctrl-btn {
+        width: 42px;
+        height: 42px;
+        border-radius: 50%;
+        border: 1px solid oklch(30% 0.008 55);
+        background: oklch(16% 0.01 55 / 0.85);
+        color: var(--fg-dim, oklch(70% 0.006 80));
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: border-color .2s, color .2s, transform .15s, background .2s;
+      }
+      .ac-voice-ctrl-btn:hover {
+        border-color: var(--accent, oklch(72% 0.20 45));
+        color: var(--fg, oklch(95% 0.008 80));
+      }
+      .ac-voice-ctrl-btn:active { transform: scale(.94); }
+      .ac-voice-ctrl-btn svg { width: 17px; height: 17px; }
+      .ac-voice-ctrl-btn.muted {
+        color: oklch(72% 0.20 30);
+        border-color: oklch(72% 0.20 30 / 0.6);
+      }
+
+      .ac-voice-mic-main {
+        width: 60px;
+        height: 60px;
+        border-radius: 50%;
+        border: none;
+        background: var(--accent, oklch(72% 0.20 45));
+        color: oklch(10% 0.012 55);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        box-shadow: 0 0 28px var(--accent-dim, oklch(72% 0.20 45 / 0.25));
+        transition: transform .18s cubic-bezier(.16,1,.3,1), box-shadow .25s, background .25s;
+      }
+      .ac-voice-mic-main:hover { transform: scale(1.05); }
+      .ac-voice-mic-main:active { transform: scale(.95); }
+      .ac-voice-mic-main svg { width: 24px; height: 24px; }
+      .ac-voice-stage[data-state="listening"] .ac-voice-mic-main {
+        background: oklch(75% 0.19 150);
+        box-shadow: 0 0 32px oklch(75% 0.19 150 / 0.45);
+      }
+      .ac-voice-stage[data-state="speaking"] .ac-voice-mic-main,
+      .ac-voice-stage[data-state="thinking"] .ac-voice-mic-main {
+        background: oklch(68% 0.18 30);
+        box-shadow: 0 0 26px oklch(68% 0.18 30 / 0.4);
+      }
+    `;
+    const styleEl = document.createElement('style');
+    styleEl.textContent = VOICE_STYLE;
+    document.head.appendChild(styleEl);
+
+    // ─── Build Voice Stage DOM ───────────────────────────────
+    const stage = document.createElement('div');
+    stage.className = 'ac-voice-stage';
+    stage.dataset.state = 'idle';
+    stage.innerHTML = `
+      <div class="ac-voice-topbar">
+        <div class="ac-voice-pill"><span class="ac-voice-pill-dot"></span><span id="ac-voice-state-label">READY</span></div>
+        <div class="ac-voice-toggles">
+          <button class="ac-voice-chip" id="ac-voice-lang" type="button" title="Speech recognition language">AUTO</button>
+          <button class="ac-voice-chip active" id="ac-voice-handsfree" type="button" title="Auto-listen after Simon finishes speaking">AUTO-LOOP</button>
+        </div>
+      </div>
+      <div class="ac-voice-orb-wrap" id="ac-voice-orb-wrap" role="button" tabindex="0" aria-label="Tap to speak or interrupt">
+        <canvas class="ac-voice-orb-canvas" id="ac-voice-orb-canvas" width="440" height="440"></canvas>
+        <span class="ac-voice-orb-hint" id="ac-voice-orb-hint">TAP TO SPEAK</span>
+      </div>
+      <div class="ac-voice-caption-box">
+        <div class="ac-voice-caption dim" id="ac-voice-caption">Tap the orb or press Space to talk with Simon's digital twin.</div>
+        <div class="ac-voice-sources" id="ac-voice-sources"></div>
+      </div>
+      <form class="ac-voice-fallback-form" id="ac-voice-fallback-form">
+        <input class="ac-voice-fallback-input" id="ac-voice-fallback-input" type="text" placeholder="Type to hear Simon reply aloud..." />
+        <button class="ac-btn" type="submit">Ask</button>
+      </form>
+      <div class="ac-voice-controls">
+        <button class="ac-voice-ctrl-btn" id="ac-voice-mute" type="button" aria-label="Mute speaker" title="Mute / Unmute">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+        </button>
+        <button class="ac-voice-mic-main" id="ac-voice-mic-main" type="button" aria-label="Speak or interrupt">
+          <svg id="ac-voice-mic-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+        </button>
+        <button class="ac-voice-ctrl-btn" id="ac-voice-to-text" type="button" aria-label="Switch to text chat" title="Switch to text view">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        </button>
+      </div>
+    `;
+
+    const disclaimerEl = panel.querySelector('.ac-disclaimer');
+    if (disclaimerEl) panel.insertBefore(stage, disclaimerEl);
+    else panel.appendChild(stage);
+
+    const stateLabelEl = document.getElementById('ac-voice-state-label');
+    const langBtn = document.getElementById('ac-voice-lang');
+    const handsfreeBtn = document.getElementById('ac-voice-handsfree');
+    const orbWrap = document.getElementById('ac-voice-orb-wrap');
+    const orbCanvas = document.getElementById('ac-voice-orb-canvas');
+    const orbHintEl = document.getElementById('ac-voice-orb-hint');
+    const captionEl = document.getElementById('ac-voice-caption');
+    const sourcesEl = document.getElementById('ac-voice-sources');
+    const fallbackForm = document.getElementById('ac-voice-fallback-form');
+    const fallbackInput = document.getElementById('ac-voice-fallback-input');
+    const muteBtn = document.getElementById('ac-voice-mute');
+    const micMainBtn = document.getElementById('ac-voice-mic-main');
+    const toTextBtn = document.getElementById('ac-voice-to-text');
+
+    // ─── State ───────────────────────────────────────────────
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+    const FILLERS = {
+      zh: [
+        'assets/voice-fillers/zh-1.mp3',
+        'assets/voice-fillers/zh-2.mp3',
+        'assets/voice-fillers/zh-3.mp3',
+      ],
+      en: [
+        'assets/voice-fillers/en-1.mp3',
+        'assets/voice-fillers/en-2.mp3',
+        'assets/voice-fillers/en-3.mp3',
+      ],
+    };
+
+    let voiceModeActive = false;
+    let state = 'idle'; // 'idle' | 'listening' | 'thinking' | 'speaking'
+    let langPref = 'auto'; // 'auto' | 'zh' | 'en'
+    let lastDetectedLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    let handsFree = true;
+    let isMuted = false;
+
+    let audioCtx = null;
+    let masterGain = null;
+    let ttsAnalyser = null;
+    let micStream = null;
+    let micAnalyser = null;
+    let micSource = null;
+
+    let recognition = null;
+    let interimTranscript = '';
+    let finalTranscript = '';
+    let silenceCommitTimer = null;
+
+    let turnAbort = null;
+    let turnId = 0;
+    let fillerTimer = null;
+    let activeFillerSource = null;
+    let activeFillerGain = null;
+    const fillerBufferCache = new Map();
+
+    // ─── AudioContext Helpers ────────────────────────────────
+    function ensureAudioContext() {
+      if (!audioCtx) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return null;
+        audioCtx = new Ctx();
+        masterGain = audioCtx.createGain();
+        masterGain.gain.value = isMuted ? 0 : 1;
+        ttsAnalyser = audioCtx.createAnalyser();
+        ttsAnalyser.fftSize = 128;
+        ttsAnalyser.smoothingTimeConstant = 0.78;
+        masterGain.connect(ttsAnalyser);
+        ttsAnalyser.connect(audioCtx.destination);
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+      return audioCtx;
+    }
+
+    async function ensureMicAnalyser() {
+      if (micAnalyser || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+      try {
+        const ctx = ensureAudioContext();
+        if (!ctx) return;
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        micSource = ctx.createMediaStreamSource(micStream);
+        micAnalyser = ctx.createAnalyser();
+        micAnalyser.fftSize = 128;
+        micAnalyser.smoothingTimeConstant = 0.75;
+        micSource.connect(micAnalyser);
+      } catch {
+        // Mic analyser is visual-only; SpeechRecognition handles its own mic capture.
+      }
+    }
+
+    function releaseMicStream() {
+      if (micStream) {
+        micStream.getTracks().forEach((t) => t.stop());
+        micStream = null;
+      }
+      micSource = null;
+      micAnalyser = null;
+    }
+
+    // ─── Static Filler Backchanneling ────────────────────────
+    async function loadFillerBuffer(url) {
+      if (fillerBufferCache.has(url)) return fillerBufferCache.get(url);
+      const ctx = ensureAudioContext();
+      if (!ctx) return null;
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) return null;
+        const arr = await resp.arrayBuffer();
+        const buf = await ctx.decodeAudioData(arr);
+        fillerBufferCache.set(url, buf);
+        return buf;
+      } catch {
+        return null;
+      }
+    }
+
+    function stopFiller(fadeMs) {
+      if (fillerTimer) {
+        clearTimeout(fillerTimer);
+        fillerTimer = null;
+      }
+      if (activeFillerSource && activeFillerGain && audioCtx) {
+        const src = activeFillerSource;
+        const gain = activeFillerGain;
+        activeFillerSource = null;
+        activeFillerGain = null;
+        try {
+          const now = audioCtx.currentTime;
+          gain.gain.cancelScheduledValues(now);
+          gain.gain.setValueAtTime(gain.gain.value, now);
+          gain.gain.linearRampToValueAtTime(0.001, now + (fadeMs || 120) / 1000);
+          setTimeout(() => { try { src.stop(); } catch {} }, (fadeMs || 120) + 20);
+        } catch {
+          try { src.stop(); } catch {}
+        }
+      }
+    }
+
+    function scheduleFiller(lang, expectedTurnId) {
+      stopFiller(0);
+      if (isMuted) return;
+      const list = FILLERS[lang === 'zh' ? 'zh' : 'en'] || FILLERS.en;
+      const pick = list[Math.floor(Math.random() * list.length)];
+      // Warm cache immediately
+      const bufPromise = loadFillerBuffer(pick);
+      fillerTimer = setTimeout(async () => {
+        fillerTimer = null;
+        if (expectedTurnId !== turnId || state !== 'thinking' || isMuted) return;
+        const buf = await bufPromise;
+        if (!buf || expectedTurnId !== turnId || state !== 'thinking' || !audioCtx || !masterGain) return;
+        const src = audioCtx.createBufferSource();
+        const gain = audioCtx.createGain();
+        gain.gain.value = 0.82;
+        src.buffer = buf;
+        src.connect(gain);
+        gain.connect(masterGain);
+        activeFillerSource = src;
+        activeFillerGain = gain;
+        src.onended = () => {
+          if (activeFillerSource === src) {
+            activeFillerSource = null;
+            activeFillerGain = null;
+          }
+        };
+        try { src.start(0); } catch {}
+      }, 850);
+    }
+
+    // ─── Speech Text Sanitizer & Sentence Chunker ────────────
+    function cleanSpeechChunk(str) {
+      return String(str || '')
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/https?:\/\/\S+/g, ' ')
+        .replace(/`([^`\n]+)`/g, '$1')
+        .replace(/\[\d+\]/g, '')
+        .replace(/[*_~#|>]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    function createSentenceChunker(onSentence) {
+      let buffer = '';
+      let emittedFirst = false;
+      let inCodeFence = false;
+
+      function feed(delta) {
+        if (!delta) return;
+        // Skip fenced code blocks
+        const parts = delta.split('```');
+        for (let i = 0; i < parts.length; i++) {
+          if (i > 0) inCodeFence = !inCodeFence;
+          if (!inCodeFence) buffer += parts[i];
+        }
+        drain(false);
+      }
+
+      function drain(flushAll) {
+        while (true) {
+          const trimmed = buffer.trim();
+          if (!trimmed) { buffer = ''; return; }
+
+          if (flushAll) {
+            buffer = '';
+            const clean = cleanSpeechChunk(trimmed);
+            if (clean) {
+              emittedFirst = true;
+              onSentence(clean);
+            }
+            return;
+          }
+
+          // Aggressive first-clause split for ultra-low TTFA
+          const minLen = emittedFirst ? 14 : 8;
+          const punctRe = emittedFirst ? /[。！？.!?;；\n]/ : /[，,。！？.!?;；:\n]/;
+          let splitIdx = -1;
+
+          for (let i = minLen - 1; i < buffer.length; i++) {
+            if (punctRe.test(buffer[i])) {
+              splitIdx = i + 1;
+              break;
+            }
+          }
+
+          // Soft comma split for long sentences so audio stays snappy
+          if (splitIdx === -1 && buffer.length >= 60) {
+            for (let i = 30; i < buffer.length; i++) {
+              if (/[，,、]/.test(buffer[i])) {
+                splitIdx = i + 1;
+                break;
+              }
+            }
+          }
+
+          if (splitIdx === -1) return;
+
+          const slice = buffer.slice(0, splitIdx);
+          buffer = buffer.slice(splitIdx);
+          const clean = cleanSpeechChunk(slice);
+          if (clean) {
+            emittedFirst = true;
+            onSentence(clean);
+          }
+        }
+      }
+
+      return {
+        feed,
+        flush: () => drain(true),
+        reset: () => { buffer = ''; emittedFirst = false; inCodeFence = false; },
+      };
+    }
+
+    // ─── Streaming Audio Queue (Prefetch + Web Audio) ────────
+    function createAudioQueue() {
+      const items = [];
+      let playing = false;
+      let activeSource = null;
+      let streamFinished = false;
+      let currentTurnId = 0;
+      let onAllFinished = null;
+
+      function reset(newTurnId, doneCb) {
+        stop();
+        currentTurnId = newTurnId;
+        streamFinished = false;
+        onAllFinished = doneCb || null;
+      }
+
+      function stop() {
+        items.length = 0;
+        playing = false;
+        streamFinished = false;
+        if (activeSource) {
+          try { activeSource.onended = null; activeSource.stop(); } catch {}
+          activeSource = null;
+        }
+        if (window.speechSynthesis) {
+          try { window.speechSynthesis.cancel(); } catch {}
+        }
+      }
+
+      function enqueue(text, lang, signal) {
+        if (!text || currentTurnId !== turnId) return;
+        const item = {
+          text,
+          lang,
+          bufferPromise: fetchTTSBuffer(text, lang, signal),
+        };
+        items.push(item);
+        if (!playing) pump();
+      }
+
+      function markStreamFinished() {
+        streamFinished = true;
+        if (!playing && items.length === 0 && onAllFinished) {
+          const cb = onAllFinished;
+          onAllFinished = null;
+          cb();
+        }
+      }
+
+      async function fetchTTSBuffer(text, lang, signal) {
+        const ctx = ensureAudioContext();
+        if (!ctx) return { fallback: true, text, lang };
+        try {
+          const resp = await fetch(bridge.getBackend() + '/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text, language: lang }),
+            signal,
+          });
+          if (resp.status === 204) return { empty: true };
+          if (!resp.ok) return { fallback: true, text, lang };
+          const arr = await resp.arrayBuffer();
+          if (!arr || !arr.byteLength) return { empty: true };
+          const audioBuffer = await ctx.decodeAudioData(arr);
+          return { audioBuffer, text, lang };
+        } catch (err) {
+          if (err && err.name === 'AbortError') return { aborted: true };
+          return { fallback: true, text, lang };
+        }
+      }
+
+      function playSpeechSynthesisFallback(text, lang) {
+        return new Promise((resolve) => {
+          if (isMuted || !window.speechSynthesis) { resolve(); return; }
+          try {
+            const utter = new SpeechSynthesisUtterance(text);
+            utter.lang = lang === 'zh' ? 'zh-CN' : 'en-US';
+            utter.rate = 1.05;
+            utter.onend = () => resolve();
+            utter.onerror = () => resolve();
+            window.speechSynthesis.speak(utter);
+          } catch {
+            resolve();
+          }
+        });
+      }
+
+      async function pump() {
+        if (playing) return;
+        playing = true;
+        const myTurn = currentTurnId;
+
+        while (items.length > 0 && myTurn === turnId) {
+          const next = items.shift();
+          const result = await next.bufferPromise;
+          if (myTurn !== turnId || !result || result.aborted || result.empty) continue;
+
+          // First real audio is ready — fade out any thinking filler!
+          stopFiller(120);
+          setState('speaking');
+          setCaption(result.text, false);
+
+          if (result.audioBuffer && audioCtx && masterGain) {
+            await new Promise((resolve) => {
+              if (myTurn !== turnId) { resolve(); return; }
+              const src = audioCtx.createBufferSource();
+              src.buffer = result.audioBuffer;
+              src.connect(masterGain);
+              activeSource = src;
+              src.onended = () => {
+                if (activeSource === src) activeSource = null;
+                resolve();
+              };
+              try { src.start(0); } catch { resolve(); }
+            });
+          } else if (result.fallback) {
+            await playSpeechSynthesisFallback(result.text, result.lang);
+          }
+        }
+
+        playing = false;
+        if (myTurn === turnId && streamFinished && items.length === 0 && onAllFinished) {
+          const cb = onAllFinished;
+          onAllFinished = null;
+          cb();
+        }
+      }
+
+      return { reset, stop, enqueue, markStreamFinished };
+    }
+
+    const audioQueue = createAudioQueue();
+
+    // ─── UI State Helpers ────────────────────────────────────
+    function setState(next) {
+      state = next;
+      stage.dataset.state = next;
+      const labels = {
+        idle: 'READY',
+        listening: 'LISTENING',
+        thinking: 'THINKING',
+        speaking: 'SPEAKING',
+      };
+      const hints = {
+        idle: SpeechRec ? 'TAP TO SPEAK' : 'TYPE BELOW',
+        listening: 'TAP TO SEND',
+        thinking: 'TAP TO INTERRUPT',
+        speaking: 'TAP TO INTERRUPT',
+      };
+      stateLabelEl.textContent = labels[next] || 'READY';
+      orbHintEl.textContent = hints[next] || '';
+      bridge.setStatus(labels[next] || 'Ready', next === 'idle' ? '' : 'active');
+    }
+
+    function setCaption(text, dim) {
+      captionEl.textContent = text || '';
+      captionEl.className = 'ac-voice-caption' + (dim ? ' dim' : '');
+    }
+
+    function renderSources(sources, meta) {
+      sourcesEl.innerHTML = '';
+      if (!Array.isArray(sources) || !sources.length) return;
+      const isZh = meta && meta.language === 'zh';
+      sources.forEach((s, i) => {
+        const chip = document.createElement('button');
+        chip.className = 'ac-source-chip ac-source-chip-' + (s.kind || 'output');
+        chip.type = 'button';
+        chip.textContent = String(i + 1);
+        chip.title = s.title;
+        chip.addEventListener('click', (e) => {
+          e.stopPropagation();
+          bridge.openSourcePopup(s, i + 1, isZh);
+        });
+        sourcesEl.appendChild(chip);
+      });
+    }
+
+    // ─── Interrupt (Barge-in) ────────────────────────────────
+    function interruptTurn() {
+      turnId++;
+      stopFiller(0);
+      audioQueue.stop();
+      if (turnAbort) {
+        turnAbort.abort();
+        turnAbort = null;
+      }
+    }
+
+    // ─── Send Voice Query ────────────────────────────────────
+    function submitVoiceQuery(query) {
+      const trimmed = (query || '').trim();
+      if (!trimmed) {
+        setState('idle');
+        return;
+      }
+      stopListening();
+      interruptTurn();
+
+      const myTurn = turnId;
+      turnAbort = new AbortController();
+      const signal = turnAbort.signal;
+
+      const cjkCount = (trimmed.match(/[\u4e00-\u9fff]/g) || []).length;
+      const latinCount = (trimmed.match(/[A-Za-z]/g) || []).length;
+      const queryLang = cjkCount >= Math.max(1, latinCount * 0.25) ? 'zh' : 'en';
+      lastDetectedLang = queryLang;
+
+      sourcesEl.innerHTML = '';
+      setState('thinking');
+      setCaption(queryLang === 'zh' ? '正在翻看 Simon 的笔记…' : "Checking Simon's notes…", true);
+      scheduleFiller(queryLang, myTurn);
+
+      const chunker = createSentenceChunker((sentence) => {
+        if (myTurn !== turnId) return;
+        audioQueue.enqueue(sentence, queryLang, signal);
+      });
+
+      audioQueue.reset(myTurn, () => {
+        if (myTurn !== turnId || !voiceModeActive) return;
+        setState('idle');
+        if (handsFree && SpeechRec) {
+          setTimeout(() => {
+            if (myTurn === turnId && voiceModeActive && state === 'idle') {
+              startListening();
+            }
+          }, 450);
+        }
+      });
+
+      bridge.sendVoiceQuery(trimmed, {
+        signal,
+        onTransient: (msg) => {
+          if (myTurn === turnId && state === 'thinking') setCaption(msg, true);
+        },
+        onSources: (sources, meta) => {
+          if (myTurn === turnId) renderSources(sources, meta);
+        },
+        onChunk: (delta) => {
+          if (myTurn === turnId) chunker.feed(delta);
+        },
+        onRollback: () => {
+          if (myTurn === turnId) chunker.reset();
+        },
+        onDone: () => {
+          if (myTurn !== turnId) return;
+          chunker.flush();
+          audioQueue.markStreamFinished();
+        },
+        onError: (_err, info) => {
+          if (myTurn !== turnId) return;
+          stopFiller(0);
+          audioQueue.stop();
+          if (!info || !info.cancelled) {
+            setState('idle');
+            setCaption(queryLang === 'zh' ? '连接中断，点击流体球重试。' : 'Connection lost. Tap the orb to retry.', true);
+          }
+        },
+      });
+    }
+
+    // ─── Speech Recognition (STT) ────────────────────────────
+    function resolveRecognitionLang() {
+      if (langPref === 'zh') return 'zh-CN';
+      if (langPref === 'en') return 'en-US';
+      return lastDetectedLang === 'zh' ? 'zh-CN' : 'en-US';
+    }
+
+    function stopListening() {
+      if (silenceCommitTimer) {
+        clearTimeout(silenceCommitTimer);
+        silenceCommitTimer = null;
+      }
+      if (recognition) {
+        const rec = recognition;
+        recognition = null;
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        try { rec.stop(); } catch {}
+      }
+    }
+
+    function startListening() {
+      ensureAudioContext();
+      if (!SpeechRec) {
+        fallbackForm.classList.add('visible');
+        fallbackInput.focus();
+        setCaption('Browser speech input unavailable — type below to hear Simon reply.', true);
+        return;
+      }
+
+      interruptTurn();
+      stopListening();
+      ensureMicAnalyser();
+
+      interimTranscript = '';
+      finalTranscript = '';
+      setState('listening');
+      setCaption(resolveRecognitionLang().startsWith('zh') ? '正在听你说…' : 'Listening…', true);
+
+      const rec = new SpeechRec();
+      rec.lang = resolveRecognitionLang();
+      rec.interimResults = true;
+      rec.continuous = true;
+      rec.maxAlternatives = 1;
+      recognition = rec;
+
+      function scheduleAutoCommit() {
+        if (silenceCommitTimer) clearTimeout(silenceCommitTimer);
+        silenceCommitTimer = setTimeout(() => {
+          const text = (finalTranscript + ' ' + interimTranscript).trim();
+          if (text && state === 'listening') {
+            submitVoiceQuery(text);
+          }
+        }, 1250);
+      }
+
+      rec.onresult = (event) => {
+        if (recognition !== rec) return;
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const piece = event.results[i][0].transcript;
+          if (event.results[i].isFinal) finalTranscript += piece;
+          else interim += piece;
+        }
+        interimTranscript = interim;
+        const preview = (finalTranscript + ' ' + interimTranscript).trim();
+        if (preview) {
+          setCaption(preview, false);
+          scheduleAutoCommit();
+        }
+      };
+
+      rec.onerror = (event) => {
+        if (recognition !== rec) return;
+        const code = event && event.error;
+        stopListening();
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          fallbackForm.classList.add('visible');
+          setState('idle');
+          setCaption('Microphone permission denied — you can still type below.', true);
+        } else if (code === 'no-speech') {
+          setState('idle');
+          setCaption(resolveRecognitionLang().startsWith('zh') ? '没听到声音，点击再试一次。' : 'No speech detected. Tap to try again.', true);
+        } else {
+          fallbackForm.classList.add('visible');
+          setState('idle');
+          setCaption('Speech recognition error (' + code + '). You can type below.', true);
+        }
+      };
+
+      rec.onend = () => {
+        if (recognition !== rec) return;
+        recognition = null;
+        if (silenceCommitTimer) {
+          clearTimeout(silenceCommitTimer);
+          silenceCommitTimer = null;
+        }
+        const text = (finalTranscript + ' ' + interimTranscript).trim();
+        if (state === 'listening') {
+          if (text) submitVoiceQuery(text);
+          else setState('idle');
+        }
+      };
+
+      try {
+        rec.start();
+      } catch {
+        stopListening();
+        setState('idle');
+      }
+    }
+
+    // ─── Audio-Reactive Fluid Orb Visualizer ─────────────────
+    let orbRaf = 0;
+    let accentRgb = [215, 145, 70];
+    let smoothLevel = 0;
+
+    function readAccentRgb() {
+      const probe = document.createElement('span');
+      probe.style.cssText = 'position:absolute;visibility:hidden;color:var(--accent)';
+      document.documentElement.appendChild(probe);
+      const m = getComputedStyle(probe).color.match(/[\d.]+/g);
+      probe.remove();
+      if (m && m.length >= 3) accentRgb = m.slice(0, 3).map(Number);
+    }
+
+    function sampleAnalyserLevel(analyser) {
+      if (!analyser) return 0;
+      const arr = new Uint8Array(analyser.frequencyBinCount);
+      analyser.getByteFrequencyData(arr);
+      let sum = 0;
+      for (let i = 0; i < arr.length; i++) sum += arr[i];
+      return sum / (arr.length * 255);
+    }
+
+    function drawOrb(ts) {
+      if (!voiceModeActive) { orbRaf = 0; return; }
+      orbRaf = requestAnimationFrame(drawOrb);
+
+      const ctx = orbCanvas.getContext('2d');
+      if (!ctx) return;
+      const w = orbCanvas.width;
+      const h = orbCanvas.height;
+      const cx = w / 2;
+      const cy = h / 2;
+      const t = ts * 0.001;
+
+      let targetLevel = 0.06;
+      if (state === 'listening') {
+        targetLevel = Math.max(0.14, sampleAnalyserLevel(micAnalyser) * 1.9);
+      } else if (state === 'speaking') {
+        targetLevel = Math.max(0.16, sampleAnalyserLevel(ttsAnalyser) * 2.1);
+      } else if (state === 'thinking') {
+        targetLevel = 0.16 + 0.08 * Math.sin(t * 4.2);
+      } else {
+        targetLevel = 0.06 + 0.03 * Math.sin(t * 1.6);
+      }
+      smoothLevel += (targetLevel - smoothLevel) * 0.16;
+
+      ctx.clearRect(0, 0, w, h);
+
+      const rgb = state === 'listening' ? [110, 225, 170] : accentRgb;
+      const baseR = 76 + smoothLevel * 44;
+
+      // Ambient outer glow
+      const glow = ctx.createRadialGradient(cx, cy, baseR * 0.25, cx, cy, baseR * 1.85);
+      glow.addColorStop(0, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${0.32 + smoothLevel * 0.25})`);
+      glow.addColorStop(0.55, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.10)`);
+      glow.addColorStop(1, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0)`);
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(cx, cy, baseR * 1.85, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Organic multi-layer fluid rings
+      for (let layer = 0; layer < 3; layer++) {
+        const points = 64;
+        const layerScale = 1 - layer * 0.16;
+        const speed = (state === 'thinking' ? 2.6 : 1.35) * (layer % 2 === 0 ? 1 : -1.15);
+        const amp = (6 + smoothLevel * 28) * (1 - layer * 0.22);
+
+        ctx.beginPath();
+        for (let i = 0; i <= points; i++) {
+          const angle = (i / points) * Math.PI * 2;
+          const wave =
+            Math.sin(angle * 3 + t * speed + layer * 1.7) * amp * 0.65 +
+            Math.cos(angle * 5 - t * speed * 1.3 + layer) * amp * 0.35;
+          const r = baseR * layerScale + wave;
+          const x = cx + Math.cos(angle) * r;
+          const y = cy + Math.sin(angle) * r;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+
+        if (layer === 0) {
+          ctx.fillStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.13)`;
+          ctx.fill();
+          ctx.strokeStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.55)`;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        } else if (layer === 1) {
+          ctx.fillStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.22)`;
+          ctx.fill();
+        } else {
+          const coreGrad = ctx.createRadialGradient(cx - 12, cy - 14, 6, cx, cy, baseR * 0.72);
+          coreGrad.addColorStop(0, `rgba(255,255,255,0.45)`);
+          coreGrad.addColorStop(0.45, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.75)`);
+          coreGrad.addColorStop(1, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.2)`);
+          ctx.fillStyle = coreGrad;
+          ctx.fill();
+        }
+      }
+    }
+
+    // ─── Mode Activation / Deactivation ──────────────────────
+    function enterVoiceMode(autoStart) {
+      if (!bridge.isOpen()) bridge.openPanel();
+      ensureAudioContext();
+      readAccentRgb();
+      voiceModeActive = true;
+      panel.classList.add('ac-voice-active');
+      voiceToggleBtn.classList.add('ac-voice-active-btn');
+      voiceToggleBtn.textContent = 'Text';
+      if (!SpeechRec) fallbackForm.classList.add('visible');
+      if (!orbRaf) orbRaf = requestAnimationFrame(drawOrb);
+      if (autoStart && SpeechRec) {
+        startListening();
+      } else {
+        setState('idle');
+      }
+    }
+
+    function exitVoiceMode() {
+      if (!voiceModeActive) return;
+      voiceModeActive = false;
+      stopListening();
+      interruptTurn();
+      releaseMicStream();
+      panel.classList.remove('ac-voice-active');
+      voiceToggleBtn.classList.remove('ac-voice-active-btn');
+      voiceToggleBtn.textContent = 'Voice';
+      if (orbRaf) {
+        cancelAnimationFrame(orbRaf);
+        orbRaf = 0;
+      }
+      bridge.setStatus('Ready', '');
+    }
+
+    function handlePrimaryAction() {
+      ensureAudioContext();
+      if (state === 'idle') {
+        startListening();
+      } else if (state === 'listening') {
+        const text = (finalTranscript + ' ' + interimTranscript).trim();
+        stopListening();
+        if (text) submitVoiceQuery(text);
+        else setState('idle');
+      } else if (state === 'thinking' || state === 'speaking') {
+        // Barge-in!
+        interruptTurn();
+        if (SpeechRec) startListening();
+        else setState('idle');
+      }
+    }
+
+    // ─── Wire Events ─────────────────────────────────────────
+    voiceToggleBtn.addEventListener('click', () => {
+      if (voiceModeActive) exitVoiceMode();
+      else enterVoiceMode(false);
+    });
+
+    if (voiceInputBtn) {
+      voiceInputBtn.addEventListener('click', () => enterVoiceMode(true));
+    }
+
+    toTextBtn.addEventListener('click', exitVoiceMode);
+    orbWrap.addEventListener('click', handlePrimaryAction);
+    micMainBtn.addEventListener('click', handlePrimaryAction);
+
+    orbWrap.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        handlePrimaryAction();
+      }
+    });
+
+    langBtn.addEventListener('click', () => {
+      const order = ['auto', 'zh', 'en'];
+      langPref = order[(order.indexOf(langPref) + 1) % order.length];
+      langBtn.textContent = langPref === 'auto' ? 'AUTO' : langPref === 'zh' ? '中文' : 'EN';
+      langBtn.classList.toggle('active', langPref !== 'auto');
+    });
+
+    handsfreeBtn.addEventListener('click', () => {
+      handsFree = !handsFree;
+      handsfreeBtn.classList.toggle('active', handsFree);
+    });
+
+    muteBtn.addEventListener('click', () => {
+      isMuted = !isMuted;
+      muteBtn.classList.toggle('muted', isMuted);
+      if (masterGain && audioCtx) {
+        masterGain.gain.setValueAtTime(isMuted ? 0 : 1, audioCtx.currentTime);
+      }
+      if (isMuted && window.speechSynthesis) {
+        try { window.speechSynthesis.cancel(); } catch {}
+      }
+    });
+
+    fallbackForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const q = fallbackInput.value.trim();
+      if (!q) return;
+      fallbackInput.value = '';
+      submitVoiceQuery(q);
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (!voiceModeActive || !bridge.isOpen()) return;
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handlePrimaryAction();
+      }
+    });
+
+    window.addEventListener('simon-chat:state', (e) => {
+      if (e.detail && e.detail.open === false && voiceModeActive) {
+        exitVoiceMode();
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initVoiceModule);
+  } else {
+    initVoiceModule();
+  }
+})();

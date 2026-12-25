@@ -11,8 +11,10 @@
   'use strict';
 
   // ─── Config ───────────────────────────────────────────────
-  const WIDGET_VERSION = '0.4.2';
-  const BACKEND = window.AGENT_CHAT_BACKEND ||
+  const WIDGET_VERSION = '0.5.0';
+  const _isLocalDev = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  const _localBackend = _isLocalDev ? new URLSearchParams(location.search).get('backend') : null;
+  const BACKEND = _localBackend || window.AGENT_CHAT_BACKEND ||
     'https://simonsterrific-shizhang-agent.hf.space';
   const MAX_HISTORY = 12;
   // Small animation batches prevent visual playback from lagging far behind SSE.
@@ -194,6 +196,10 @@
     .ac-send:hover{opacity:.8}
     .ac-send:disabled{opacity:.35;pointer-events:none}
     .ac-send svg{width:16px;height:16px}
+    .ac-voice-btn{background:oklch(16% 0.01 55);color:var(--accent,oklch(72% 0.20 240));border:1px solid oklch(30% 0.008 55);border-radius:6px;width:36px;height:36px;display:flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 auto;transition:border-color .2s,background .2s,color .2s}
+    .ac-voice-btn:hover{border-color:var(--accent,oklch(72% 0.20 240));background:oklch(20% 0.015 55)}
+    .ac-voice-btn svg{width:16px;height:16px}
+    .ac-btn.ac-voice-active-btn{border-color:var(--accent,oklch(72% 0.20 240));color:var(--accent,oklch(72% 0.20 240));background:oklch(72% 0.20 240 / 0.12)}
 
     .ac-click-ripple{position:fixed;width:8px;height:8px;border-radius:50%;border:2px solid var(--accent,oklch(72% 0.20 240));pointer-events:none;z-index:8999;transform:translate(-50%,-50%);animation:ac-ripple .6s cubic-bezier(.16,1,.3,1) forwards}
     @keyframes ac-ripple{to{width:120px;height:120px;opacity:0;border-width:1px}}
@@ -238,7 +244,7 @@
   panel.className = 'ac-drawer';
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-labelledby', 'ac-drawer-title');
-  panel.innerHTML = `<div class="ac-drawer-glass" aria-hidden="true"></div><div class="ac-header"><div class="ac-header-title" id="ac-drawer-title"><span class="ac-header-dot" id="ac-dot"></span>Ask Simon</div><div class="ac-header-actions"><span class="ac-status" id="ac-status">Ready</span><button class="ac-btn" id="ac-save">Save</button><button class="ac-btn" id="ac-clear">Clear</button><button class="ac-btn" id="ac-close">✕</button></div></div><div class="ac-debug" id="ac-debug"><div class="ac-debug-row"><span class="ac-debug-label">Temporal</span><span class="ac-debug-chip dim" id="ac-debug-state">No temporal window yet</span></div><div class="ac-debug-row"><span class="ac-debug-chip" id="ac-debug-reference">Reference time: pending</span><span class="ac-debug-chip" id="ac-debug-window">Resolved window: pending</span></div><div class="ac-debug-note" id="ac-debug-note">The backend resolves relative hints like “去年” or “past three years” into a request-scoped publication-time window.</div></div><div class="ac-body" id="ac-body"><div class="ac-msg ac-msg-agent">Hi, I'm Simon's digital twin, not Simon himself. Ask me about architecture, AI, career, or Simon's past work.</div></div><div class="ac-disclaimer">This digital twin only answers from Simon's past work and may be inaccurate. It does not speak for Simon. / 此数字分身仅基于 Simon 过去的产出回答，不代表 Simon 本人，请自行核查事实。</div><div class="ac-input-wrap"><textarea class="ac-input" id="ac-input" rows="1" placeholder="Ask about Simon's past work..."></textarea><button class="ac-send" id="ac-send" aria-label="Send"><svg viewBox="0 0 24 24"><path fill="oklch(10% 0.012 55)" d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg></button></div>`;
+  panel.innerHTML = `<div class="ac-drawer-glass" aria-hidden="true"></div><div class="ac-header"><div class="ac-header-title" id="ac-drawer-title"><span class="ac-header-dot" id="ac-dot"></span>Ask Simon</div><div class="ac-header-actions"><span class="ac-status" id="ac-status">Ready</span><button class="ac-btn" id="ac-voice-toggle" type="button" title="Real-time voice mode">Voice</button><button class="ac-btn" id="ac-save">Save</button><button class="ac-btn" id="ac-clear">Clear</button><button class="ac-btn" id="ac-close">✕</button></div></div><div class="ac-debug" id="ac-debug"><div class="ac-debug-row"><span class="ac-debug-label">Temporal</span><span class="ac-debug-chip dim" id="ac-debug-state">No temporal window yet</span></div><div class="ac-debug-row"><span class="ac-debug-chip" id="ac-debug-reference">Reference time: pending</span><span class="ac-debug-chip" id="ac-debug-window">Resolved window: pending</span></div><div class="ac-debug-note" id="ac-debug-note">The backend resolves relative hints like “去年” or “past three years” into a request-scoped publication-time window.</div></div><div class="ac-body" id="ac-body"><div class="ac-msg ac-msg-agent">Hi, I'm Simon's digital twin, not Simon himself. Ask me about architecture, AI, career, or Simon's past work.</div></div><div class="ac-disclaimer">This digital twin only answers from Simon's past work and may be inaccurate. It does not speak for Simon. / 此数字分身仅基于 Simon 过去的产出回答，不代表 Simon 本人，请自行核查事实。</div><div class="ac-input-wrap"><textarea class="ac-input" id="ac-input" rows="1" placeholder="Ask about Simon's past work..."></textarea><button class="ac-voice-btn" id="ac-voice-btn" type="button" aria-label="Voice mode" title="Switch to real-time voice mode"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></button><button class="ac-send" id="ac-send" aria-label="Send"><svg viewBox="0 0 24 24"><path fill="oklch(10% 0.012 55)" d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg></button></div>`;
 
   document.body.appendChild(scrim);
   document.body.appendChild(stripBtn);
@@ -248,6 +254,8 @@
   const bodyEl = document.getElementById('ac-body');
   const inputEl = document.getElementById('ac-input');
   const sendBtn = document.getElementById('ac-send');
+  const voiceToggleBtn = document.getElementById('ac-voice-toggle');
+  const voiceInputBtn = document.getElementById('ac-voice-btn');
   const closeBtn = document.getElementById('ac-close');
   const clearBtn = document.getElementById('ac-clear');
   const saveBtn = document.getElementById('ac-save');
@@ -914,8 +922,11 @@
 
   // ─── SSE Stream Handler ───────────────────────────────────
 
-  async function sendMessage(query) {
+  async function sendMessage(query, options) {
     if (isStreaming) return;
+    const opts = options && typeof options === 'object' ? options : {};
+    const chatMode = opts.mode === 'voice' ? 'voice' : 'text';
+    const externalSignal = opts.signal || null;
     if (pendingEntryContext) {
       if (typeof window.gtag === 'function') {
         window.gtag('event', 'chat_first_send', {
@@ -1131,6 +1142,9 @@
 
     function updateTransientStatus(text, opts) {
       if (!transientTextEl || realOutputStarted) return;
+      if (typeof options === 'object' && options && typeof options.onTransient === 'function') {
+        options.onTransient(text);
+      }
       const item = document.createElement('div');
       item.className = 'ac-transient-item current' + (opts && opts.temporal ? ' temporal' : '');
       item.textContent = text;
@@ -1250,13 +1264,25 @@
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 120000);
+      const onExternalAbort = () => controller.abort();
+      if (externalSignal) {
+        if (externalSignal.aborted) controller.abort();
+        else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
       const resp = await fetch(BACKEND + '/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query, history: history.slice(-MAX_HISTORY), model: 'default', language: queryLanguage }),
+        body: JSON.stringify({
+          query,
+          history: history.slice(-MAX_HISTORY),
+          model: 'default',
+          language: queryLanguage,
+          mode: chatMode,
+        }),
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
       if (!resp.ok) throw new Error(`Server responded ${resp.status}`);
 
       const reader = resp.body.getReader();
@@ -1354,6 +1380,14 @@
 
       dotEl.classList.remove('thinking');
       setStatus('Ready', '');
+      if (typeof opts.onDone === 'function') {
+        opts.onDone(agentText, {
+          language: queryLanguage,
+          sources: selectedSources,
+          lowConfidence: sourcesLowConfidence,
+          webAnswer: sourcesWebAnswer,
+        });
+      }
 
     } catch (err) {
       if (streamFlushTimer !== null) clearTimeout(streamFlushTimer);
@@ -1361,9 +1395,15 @@
       stopTransientStatus();
       dotEl.classList.remove('thinking');
       hideTyping();
-      setStatus(err.name === 'AbortError' ? 'TIMEOUT' : 'ERROR', 'error');
-      appendMessage('system', err.name === 'AbortError' ? '⏱ Request timed out.' : '⚠ Connection lost.');
-      console.error('[agent-chat]', err);
+      const userCancelled = !!(externalSignal && externalSignal.aborted);
+      if (!userCancelled) {
+        setStatus(err.name === 'AbortError' ? 'TIMEOUT' : 'ERROR', 'error');
+        appendMessage('system', err.name === 'AbortError' ? '⏱ Request timed out.' : '⚠ Connection lost.');
+        console.error('[agent-chat]', err);
+      } else {
+        setStatus('Ready', '');
+      }
+      if (typeof opts.onError === 'function') opts.onError(err, { cancelled: userCancelled });
     } finally {
       hideTyping();
       isStreaming = false;
@@ -1452,15 +1492,26 @@
             selectedSources = data.sources.filter((s) => s && s.title);
             sourcesLowConfidence = data.low_confidence === true;
             sourcesWebAnswer = data.web_answer === true;
+            if (typeof opts.onSources === 'function') {
+              opts.onSources(selectedSources, {
+                language: queryLanguage,
+                lowConfidence: sourcesLowConfidence,
+                webAnswer: sourcesWebAnswer,
+              });
+            }
           }
           break;
 
         case 'chunk':
           queueStreamText(data.content || '');
+          if (typeof opts.onChunk === 'function' && data.content) {
+            opts.onChunk(data.content, queryLanguage);
+          }
           break;
 
         case 'rollback':
           // 后端发现之前发送的 chunk 其实是思考过程，需要清除
+          if (typeof opts.onRollback === 'function') opts.onRollback();
           if (agentMsgDiv) {
             agentMsgDiv.remove();
             agentMsgDiv = null;
@@ -1613,6 +1664,20 @@
   initFluidEntry();
   initContactEntry();
   panel.setAttribute('aria-hidden', 'true');
+
+  window.__SimonChatBridge = Object.freeze({
+    getBackend: () => BACKEND,
+    getPanel: () => panel,
+    getVoiceToggleBtn: () => voiceToggleBtn,
+    getVoiceInputBtn: () => voiceInputBtn,
+    isOpen: () => isOpen,
+    isStreaming: () => isStreaming,
+    openPanel,
+    closePanel,
+    setStatus,
+    openSourcePopup,
+    sendVoiceQuery: (query, opts) => sendMessage(query, Object.assign({}, opts, { mode: 'voice' })),
+  });
 
   window.SimonChat = Object.freeze({
     open: function (options) {
