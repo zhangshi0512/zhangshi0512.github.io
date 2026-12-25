@@ -351,6 +351,17 @@
     let interimTranscript = '';
     let finalTranscript = '';
     let silenceCommitTimer = null;
+    let manualStopTimer = null;
+    let isFinishingSpeech = false;
+    let speechActivityLevel = 0;
+
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let recorderVadRaf = 0;
+    let recorderHasSpeech = false;
+    let recorderSilenceStart = 0;
+    let recorderStartedAt = 0;
+    let recorderCancelled = false;
 
     let turnAbort = null;
     let turnId = 0;
@@ -705,7 +716,7 @@
         speaking: 'SPEAKING',
       };
       const hints = {
-        idle: SpeechRec ? 'TAP TO SPEAK' : 'TYPE BELOW',
+        idle: hasAnySpeechInput() ? 'TAP TO SPEAK' : 'TYPE BELOW',
         listening: 'TAP TO SEND',
         thinking: 'TAP TO INTERRUPT',
         speaking: 'TAP TO INTERRUPT',
@@ -781,7 +792,7 @@
       audioQueue.reset(myTurn, () => {
         if (myTurn !== turnId || !voiceModeActive) return;
         setState('idle');
-        if (handsFree && SpeechRec) {
+        if (handsFree && hasAnySpeechInput()) {
           setTimeout(() => {
             if (myTurn === turnId && voiceModeActive && state === 'idle') {
               startListening();
@@ -828,10 +839,44 @@
       return lastDetectedLang === 'zh' ? 'zh-CN' : 'en-US';
     }
 
+    function canUseBackendSTT() {
+      const h = bridge.getHealth && bridge.getHealth();
+      return !!(
+        h && h.stt && h.stt.available &&
+        typeof window.MediaRecorder === 'function' &&
+        navigator.mediaDevices && navigator.mediaDevices.getUserMedia
+      );
+    }
+
+    function hasAnySpeechInput() {
+      return canUseBackendSTT() || !!SpeechRec;
+    }
+
+    function stopRecorderVad() {
+      if (recorderVadRaf) {
+        cancelAnimationFrame(recorderVadRaf);
+        recorderVadRaf = 0;
+      }
+    }
+
     function stopListening() {
+      isFinishingSpeech = false;
+      speechActivityLevel = 0;
       if (silenceCommitTimer) {
         clearTimeout(silenceCommitTimer);
         silenceCommitTimer = null;
+      }
+      if (manualStopTimer) {
+        clearTimeout(manualStopTimer);
+        manualStopTimer = null;
+      }
+      stopRecorderVad();
+      if (mediaRecorder) {
+        recorderCancelled = true;
+        const mr = mediaRecorder;
+        mediaRecorder = null;
+        try { if (mr.state !== 'inactive') mr.stop(); } catch {}
+        releaseMicStream();
       }
       if (recognition) {
         const rec = recognition;
@@ -839,12 +884,188 @@
         rec.onresult = null;
         rec.onerror = null;
         rec.onend = null;
-        try { rec.stop(); } catch {}
+        rec.onspeechstart = null;
+        rec.onspeechend = null;
+        rec.onsoundstart = null;
+        try { rec.abort(); } catch { try { rec.stop(); } catch {} }
       }
     }
 
-    function startListening() {
-      ensureAudioContext();
+    /**
+     * Graceful stop when user taps "TAP TO SEND":
+     * - For MediaRecorder: stops recording so `onstop` uploads and transcribes.
+     * - For Web Speech API: calls `rec.stop()` WITHOUT detaching `onresult`/`onend`,
+     *   so pending speech flushes instead of being discarded!
+     */
+    function finishListening() {
+      if (state !== 'listening') return;
+
+      if (mediaRecorder && mediaRecorder.state === 'recording') {
+        stopRecorderVad();
+        recorderCancelled = false;
+        setCaption(resolveRecognitionLang().startsWith('zh') ? '正在识别语音…' : 'Transcribing…', true);
+        try { mediaRecorder.stop(); } catch { stopListening(); setState('idle'); }
+        return;
+      }
+
+      if (recognition) {
+        if (isFinishingSpeech) return;
+        isFinishingSpeech = true;
+        if (silenceCommitTimer) {
+          clearTimeout(silenceCommitTimer);
+          silenceCommitTimer = null;
+        }
+        const captured = (finalTranscript + ' ' + interimTranscript).trim();
+        if (captured) {
+          stopListening();
+          submitVoiceQuery(captured);
+          return;
+        }
+        setCaption(resolveRecognitionLang().startsWith('zh') ? '正在识别刚才的话…' : 'Finalizing speech…', true);
+        try {
+          recognition.stop();
+        } catch {
+          stopListening();
+          setState('idle');
+          return;
+        }
+        // Safety timeout in case the browser never fires onend after stop()
+        manualStopTimer = setTimeout(() => {
+          manualStopTimer = null;
+          if (!isFinishingSpeech) return;
+          const flushed = (finalTranscript + ' ' + interimTranscript).trim();
+          stopListening();
+          if (flushed) submitVoiceQuery(flushed);
+          else {
+            setState('idle');
+            fallbackForm.classList.add('visible');
+            setCaption(
+              resolveRecognitionLang().startsWith('zh')
+                ? '没听到声音，可点击重试或在下方输入并听语音回复。'
+                : 'No speech captured — tap to retry or type below.',
+              true
+            );
+          }
+        }, 1600);
+        return;
+      }
+
+      setState('idle');
+    }
+
+    async function startBackendRecorderSTT() {
+      interruptTurn();
+      stopListening();
+      try {
+        await ensureMicAnalyser();
+        if (!micStream) throw new Error('Microphone stream unavailable');
+      } catch {
+        fallbackForm.classList.add('visible');
+        setState('idle');
+        setCaption('Microphone permission denied — you can still type below.', true);
+        return;
+      }
+
+      const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || '';
+      recordedChunks = [];
+      recorderCancelled = false;
+      recorderHasSpeech = false;
+      recorderSilenceStart = 0;
+      recorderStartedAt = performance.now();
+
+      let mr;
+      try {
+        mr = mimeType ? new MediaRecorder(micStream, { mimeType }) : new MediaRecorder(micStream);
+      } catch {
+        releaseMicStream();
+        startBrowserSpeechRecognition();
+        return;
+      }
+      mediaRecorder = mr;
+
+      setState('listening');
+      setCaption(resolveRecognitionLang().startsWith('zh') ? '正在录音，说完点击发送…' : 'Recording… tap when done.', true);
+
+      mr.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+      };
+
+      mr.onstop = async () => {
+        stopRecorderVad();
+        const wasCancelled = recorderCancelled;
+        const chunks = recordedChunks.slice();
+        recordedChunks = [];
+        mediaRecorder = null;
+        releaseMicStream();
+
+        if (wasCancelled || !voiceModeActive) return;
+        const blob = new Blob(chunks, { type: mimeType || 'audio/webm' });
+        if (blob.size < 1200) {
+          setState('idle');
+          setCaption(resolveRecognitionLang().startsWith('zh') ? '录音太短，请点击后说话。' : 'Recording too short — tap and speak.', true);
+          return;
+        }
+
+        const myTurn = turnId;
+        setState('thinking');
+        setCaption(resolveRecognitionLang().startsWith('zh') ? '正在识别语音…' : 'Transcribing…', true);
+        try {
+          const langParam = langPref === 'zh' || langPref === 'en' ? '?language=' + langPref : '';
+          const resp = await fetch(bridge.getBackend() + '/stt' + langParam, {
+            method: 'POST',
+            headers: { 'Content-Type': blob.type || 'audio/webm' },
+            body: blob,
+          });
+          if (myTurn !== turnId || !voiceModeActive) return;
+          if (!resp.ok) throw new Error('STT HTTP ' + resp.status);
+          const data = await resp.json();
+          const text = (data && data.text ? String(data.text) : '').trim();
+          if (text) {
+            setCaption(text, false);
+            submitVoiceQuery(text);
+          } else {
+            setState('idle');
+            setCaption(resolveRecognitionLang().startsWith('zh') ? '没听清楚，点击再试一次。' : "Didn't catch that — tap to retry.", true);
+          }
+        } catch {
+          if (myTurn !== turnId || !voiceModeActive) return;
+          fallbackForm.classList.add('visible');
+          setState('idle');
+          setCaption('Voice transcription failed — tap to retry or type below.', true);
+        }
+      };
+
+      mr.start(200);
+
+      // Lightweight energy VAD: auto-stop after 1.5s of silence once user has spoken
+      function monitorVad() {
+        if (!mediaRecorder || mediaRecorder.state !== 'recording') {
+          recorderVadRaf = 0;
+          return;
+        }
+        recorderVadRaf = requestAnimationFrame(monitorVad);
+        const now = performance.now();
+        const level = sampleAnalyserLevel(micAnalyser);
+        if (level > 0.065) {
+          recorderHasSpeech = true;
+          recorderSilenceStart = 0;
+        } else if (recorderHasSpeech) {
+          if (!recorderSilenceStart) recorderSilenceStart = now;
+          else if (now - recorderSilenceStart > 1500) {
+            finishListening();
+            return;
+          }
+        }
+        // Cap single clip at 25s
+        if (now - recorderStartedAt > 25000) {
+          finishListening();
+        }
+      }
+      recorderVadRaf = requestAnimationFrame(monitorVad);
+    }
+
+    function startBrowserSpeechRecognition() {
       if (!SpeechRec) {
         fallbackForm.classList.add('visible');
         fallbackInput.focus();
@@ -854,17 +1075,22 @@
 
       interruptTurn();
       stopListening();
-      ensureMicAnalyser();
+      // IMPORTANT: Release any held getUserMedia stream so Windows/Chrome WASAPI
+      // doesn't contend with SpeechRecognition's internal mic capture!
+      releaseMicStream();
 
       interimTranscript = '';
       finalTranscript = '';
+      isFinishingSpeech = false;
+      speechActivityLevel = 0;
       setState('listening');
       setCaption(resolveRecognitionLang().startsWith('zh') ? '正在听你说…' : 'Listening…', true);
 
       const rec = new SpeechRec();
       rec.lang = resolveRecognitionLang();
       rec.interimResults = true;
-      rec.continuous = true;
+      // Single-utterance mode is far more reliable across Chrome/Edge/Safari
+      rec.continuous = false;
       rec.maxAlternatives = 1;
       recognition = rec;
 
@@ -873,13 +1099,19 @@
         silenceCommitTimer = setTimeout(() => {
           const text = (finalTranscript + ' ' + interimTranscript).trim();
           if (text && state === 'listening') {
+            stopListening();
             submitVoiceQuery(text);
           }
         }, 1250);
       }
 
+      rec.onsoundstart = () => { if (recognition === rec) speechActivityLevel = 0.22; };
+      rec.onspeechstart = () => { if (recognition === rec) speechActivityLevel = 0.42; };
+      rec.onspeechend = () => { if (recognition === rec) speechActivityLevel = 0.14; };
+
       rec.onresult = (event) => {
         if (recognition !== rec) return;
+        speechActivityLevel = 0.48;
         let interim = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const piece = event.results[i][0].transcript;
@@ -890,21 +1122,41 @@
         const preview = (finalTranscript + ' ' + interimTranscript).trim();
         if (preview) {
           setCaption(preview, false);
-          scheduleAutoCommit();
+          if (isFinishingSpeech && finalTranscript.trim()) {
+            stopListening();
+            submitVoiceQuery(preview);
+          } else {
+            scheduleAutoCommit();
+          }
         }
       };
 
       rec.onerror = (event) => {
         if (recognition !== rec) return;
         const code = event && event.error;
+        const captured = (finalTranscript + ' ' + interimTranscript).trim();
         stopListening();
+        if (captured) {
+          submitVoiceQuery(captured);
+          return;
+        }
         if (code === 'not-allowed' || code === 'service-not-allowed') {
           fallbackForm.classList.add('visible');
           setState('idle');
           setCaption('Microphone permission denied — you can still type below.', true);
-        } else if (code === 'no-speech') {
+        } else if (code === 'no-speech' || code === 'network') {
+          fallbackForm.classList.add('visible');
           setState('idle');
-          setCaption(resolveRecognitionLang().startsWith('zh') ? '没听到声音，点击再试一次。' : 'No speech detected. Tap to try again.', true);
+          setCaption(
+            resolveRecognitionLang().startsWith('zh')
+              ? (code === 'network'
+                  ? '浏览器语音服务不可用，请直接在下方输入并听语音回复。'
+                  : '没听到声音，点击再试一次（也可直接在下方输入）。')
+              : (code === 'network'
+                  ? 'Browser speech service unreachable — type below to hear Simon reply.'
+                  : 'No speech detected. Tap to try again or type below.'),
+            true
+          );
         } else {
           fallbackForm.classList.add('visible');
           setState('idle');
@@ -914,15 +1166,24 @@
 
       rec.onend = () => {
         if (recognition !== rec) return;
-        recognition = null;
-        if (silenceCommitTimer) {
-          clearTimeout(silenceCommitTimer);
-          silenceCommitTimer = null;
-        }
         const text = (finalTranscript + ' ' + interimTranscript).trim();
+        const wasManualStop = isFinishingSpeech;
+        stopListening();
         if (state === 'listening') {
-          if (text) submitVoiceQuery(text);
-          else setState('idle');
+          if (text) {
+            submitVoiceQuery(text);
+          } else {
+            setState('idle');
+            if (wasManualStop) {
+              fallbackForm.classList.add('visible');
+              setCaption(
+                resolveRecognitionLang().startsWith('zh')
+                  ? '没听到声音，点击再试一次（也可直接在下方输入）。'
+                  : 'No speech detected. Tap to try again or type below.',
+                true
+              );
+            }
+          }
         }
       };
 
@@ -931,6 +1192,15 @@
       } catch {
         stopListening();
         setState('idle');
+      }
+    }
+
+    function startListening() {
+      ensureAudioContext();
+      if (canUseBackendSTT()) {
+        startBackendRecorderSTT();
+      } else {
+        startBrowserSpeechRecognition();
       }
     }
 
@@ -971,7 +1241,9 @@
 
       let targetLevel = 0.06;
       if (state === 'listening') {
-        targetLevel = Math.max(0.14, sampleAnalyserLevel(micAnalyser) * 1.9);
+        const micLvl = micAnalyser ? sampleAnalyserLevel(micAnalyser) * 1.9 : 0;
+        speechActivityLevel = Math.max(0, speechActivityLevel * 0.96);
+        targetLevel = Math.max(0.14 + 0.05 * Math.sin(t * 3.2), micLvl, speechActivityLevel);
       } else if (state === 'speaking') {
         targetLevel = Math.max(0.16, sampleAnalyserLevel(ttsAnalyser) * 2.1);
       } else if (state === 'thinking') {
@@ -1046,9 +1318,9 @@
       panel.classList.add('ac-voice-active');
       voiceToggleBtn.classList.add('ac-voice-active-btn');
       voiceToggleBtn.textContent = 'Text';
-      if (!SpeechRec) fallbackForm.classList.add('visible');
+      if (!hasAnySpeechInput()) fallbackForm.classList.add('visible');
       if (!orbRaf) orbRaf = requestAnimationFrame(drawOrb);
-      if (autoStart && SpeechRec) {
+      if (autoStart && hasAnySpeechInput()) {
         startListening();
       } else {
         setState('idle');
@@ -1076,14 +1348,11 @@
       if (state === 'idle') {
         startListening();
       } else if (state === 'listening') {
-        const text = (finalTranscript + ' ' + interimTranscript).trim();
-        stopListening();
-        if (text) submitVoiceQuery(text);
-        else setState('idle');
+        finishListening();
       } else if (state === 'thinking' || state === 'speaking') {
         // Barge-in!
         interruptTurn();
-        if (SpeechRec) startListening();
+        if (hasAnySpeechInput()) startListening();
         else setState('idle');
       }
     }

@@ -268,6 +268,7 @@
 
   let isOpen = false, isStreaming = false;
   let pendingEntryContext = null;
+  let lastHealth = null;
   resetTemporalDebugPanel();
 
   // ─── Markdown Renderer ────────────────────────────────────
@@ -1667,6 +1668,7 @@
 
   window.__SimonChatBridge = Object.freeze({
     getBackend: () => BACKEND,
+    getHealth: () => lastHealth,
     getPanel: () => panel,
     getVoiceToggleBtn: () => voiceToggleBtn,
     getVoiceInputBtn: () => voiceInputBtn,
@@ -1753,7 +1755,7 @@
   (async function () {
     try {
       const resp = await fetch(BACKEND + '/health', { signal: AbortSignal.timeout(5000) });
-      if (resp.ok) { const h = await resp.json(); console.log('[agent-chat] healthy:', h, 'widget:', WIDGET_VERSION); setStatus('Ready', ''); }
+      if (resp.ok) { const h = await resp.json(); lastHealth = h; console.log('[agent-chat] healthy:', h, 'widget:', WIDGET_VERSION); setStatus('Ready', ''); }
       else setStatus('OFFLINE', 'error');
     } catch { setStatus('OFFLINE', 'error'); console.warn('[agent-chat] unreachable:', BACKEND); }
   })();
