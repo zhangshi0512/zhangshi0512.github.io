@@ -1195,11 +1195,19 @@
       }
     }
 
-    function startListening() {
+    async function startListening() {
       ensureAudioContext();
+      if (!bridge.getHealth() && typeof bridge.ensureHealth === 'function') {
+        await Promise.race([
+          bridge.ensureHealth(),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      }
       if (canUseBackendSTT()) {
+        console.info('[agent-voice] STT engine: backend-whisper (MediaRecorder)');
         startBackendRecorderSTT();
       } else {
+        console.info('[agent-voice] STT engine: browser-speech-recognition');
         startBrowserSpeechRecognition();
       }
     }

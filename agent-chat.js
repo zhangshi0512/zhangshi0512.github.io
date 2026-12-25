@@ -269,6 +269,7 @@
   let isOpen = false, isStreaming = false;
   let pendingEntryContext = null;
   let lastHealth = null;
+  let healthPromise = null;
   resetTemporalDebugPanel();
 
   // ─── Markdown Renderer ────────────────────────────────────
@@ -1666,9 +1667,36 @@
   initContactEntry();
   panel.setAttribute('aria-hidden', 'true');
 
+  async function fetchHealthOnce(timeoutMs) {
+    try {
+      const resp = await fetch(BACKEND + '/health', { signal: AbortSignal.timeout(timeoutMs || 8000) });
+      if (resp.ok) {
+        const h = await resp.json();
+        lastHealth = h;
+        console.log('[agent-chat] healthy:', h, 'widget:', WIDGET_VERSION);
+        setStatus('Ready', '');
+        return h;
+      }
+      setStatus('OFFLINE', 'error');
+    } catch {
+      setStatus('OFFLINE', 'error');
+      console.warn('[agent-chat] unreachable:', BACKEND);
+    }
+    return lastHealth;
+  }
+
+  function ensureHealth() {
+    if (lastHealth) return Promise.resolve(lastHealth);
+    if (!healthPromise) {
+      healthPromise = fetchHealthOnce(8000).finally(() => { healthPromise = null; });
+    }
+    return healthPromise;
+  }
+
   window.__SimonChatBridge = Object.freeze({
     getBackend: () => BACKEND,
     getHealth: () => lastHealth,
+    ensureHealth,
     getPanel: () => panel,
     getVoiceToggleBtn: () => voiceToggleBtn,
     getVoiceInputBtn: () => voiceInputBtn,
@@ -1752,12 +1780,6 @@
 
   // ─── Health check ─────────────────────────────────────────
 
-  (async function () {
-    try {
-      const resp = await fetch(BACKEND + '/health', { signal: AbortSignal.timeout(5000) });
-      if (resp.ok) { const h = await resp.json(); lastHealth = h; console.log('[agent-chat] healthy:', h, 'widget:', WIDGET_VERSION); setStatus('Ready', ''); }
-      else setStatus('OFFLINE', 'error');
-    } catch { setStatus('OFFLINE', 'error'); console.warn('[agent-chat] unreachable:', BACKEND); }
-  })();
+  ensureHealth();
 
 })();
