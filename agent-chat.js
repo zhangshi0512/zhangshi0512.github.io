@@ -1092,9 +1092,15 @@
         '把笔记折成一条连贯路径',
       ],
     };
+    const hasKana = /[\u3040-\u30ff\u31f0-\u31ff]/.test(query);
+    const hasHangul = /[\uac00-\ud7af\u1100-\u11ff]/.test(query);
     const cjkCount = (query.match(/[\u4e00-\u9fff]/g) || []).length;
     const latinCount = (query.match(/[A-Za-z]/g) || []).length;
-    const queryLanguage = cjkCount >= Math.max(1, latinCount * 0.25) ? 'zh' : 'en';
+    const explicitLang = typeof opts.language === 'string' && opts.language && opts.language !== 'auto'
+      ? opts.language
+      : null;
+    const queryLanguage = explicitLang
+      || (hasKana ? 'ja' : hasHangul ? 'ko' : cjkCount >= Math.max(1, latinCount * 0.25) ? 'zh' : 'auto');
     const isZhQuery = queryLanguage === 'zh';
     const transientMessages = isZhQuery
       ? transientMessageSets.zh

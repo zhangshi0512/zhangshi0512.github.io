@@ -478,7 +478,10 @@
     function scheduleFiller(lang, expectedTurnId) {
       stopFiller(0);
       if (isMuted) return;
-      const list = FILLERS[lang === 'zh' ? 'zh' : 'en'] || FILLERS.en;
+      // Only play pre-recorded zh/en fillers when the query is actually zh or en
+      if (lang !== 'zh' && lang !== 'en') return;
+      const list = FILLERS[lang];
+      if (!list || !list.length) return;
       const pick = list[Math.floor(Math.random() * list.length)];
       // Warm cache immediately
       const bufPromise = loadFillerBuffer(pick);
@@ -772,7 +775,12 @@
           }, maxWaitMs);
           try {
             const utter = new SpeechSynthesisUtterance(text);
-            utter.lang = lang === 'zh' ? 'zh-CN' : 'en-US';
+            const bcp47 = {
+              zh: 'zh-CN', en: 'en-US', ja: 'ja-JP', ko: 'ko-KR',
+              es: 'es-ES', fr: 'fr-FR', de: 'de-DE', pt: 'pt-BR',
+              it: 'it-IT', ru: 'ru-RU', ar: 'ar-SA',
+            };
+            utter.lang = bcp47[lang] || lang || 'en-US';
             utter.rate = 1.05;
             utter.onend = done;
             utter.onerror = done;
@@ -905,7 +913,18 @@
     }
 
     // ─── Send Voice Query ────────────────────────────────────
-    function submitVoiceQuery(query) {
+    function detectClientScriptLang(text) {
+      if (/[\u3040-\u30ff\u31f0-\u31ff]/.test(text)) return 'ja';
+      if (/[\uac00-\ud7af\u1100-\u11ff]/.test(text)) return 'ko';
+      const cjkCount = (text.match(/[\u4e00-\u9fff]/g) || []).length;
+      const latinCount = (text.match(/[A-Za-z]/g) || []).length;
+      if (cjkCount >= Math.max(1, latinCount * 0.25)) return 'zh';
+      if (/[\u0400-\u04ff]/.test(text)) return 'ru';
+      if (/[\u0600-\u06ff]/.test(text)) return 'ar';
+      return 'auto';
+    }
+
+    function submitVoiceQuery(query, detectedLang) {
       const trimmed = (query || '').trim();
       if (!trimmed) {
         setState('idle');
@@ -918,19 +937,20 @@
       turnAbort = new AbortController();
       const signal = turnAbort.signal;
 
-      const cjkCount = (trimmed.match(/[\u4e00-\u9fff]/g) || []).length;
-      const latinCount = (trimmed.match(/[A-Za-z]/g) || []).length;
-      const queryLang = cjkCount >= Math.max(1, latinCount * 0.25) ? 'zh' : 'en';
-      lastDetectedLang = queryLang;
+      const resolvedLang = (langPref !== 'auto' ? langPref : null)
+        || (detectedLang && detectedLang !== 'auto' ? detectedLang : null)
+        || detectClientScriptLang(trimmed);
+      const queryLang = resolvedLang === 'auto' ? 'en' : resolvedLang;
+      if (resolvedLang !== 'auto') lastDetectedLang = resolvedLang;
 
       sourcesEl.innerHTML = '';
       setState('thinking');
       setCaption(queryLang === 'zh' ? '正在翻看 Simon 的笔记…' : "Checking Simon's notes…", true);
-      scheduleFiller(queryLang, myTurn);
+      scheduleFiller(resolvedLang, myTurn);
 
       const chunker = createSentenceChunker((sentence) => {
         if (myTurn !== turnId) return;
-        audioQueue.enqueue(sentence, queryLang, signal);
+        audioQueue.enqueue(sentence, resolvedLang, signal);
       });
 
       audioQueue.reset(myTurn, () => {
@@ -947,6 +967,7 @@
 
       bridge.sendVoiceQuery(trimmed, {
         signal,
+        language: resolvedLang,
         onTransient: (msg) => {
           if (myTurn === turnId && state === 'thinking') setCaption(msg, true);
         },
@@ -978,9 +999,9 @@
 
     // ─── Speech Recognition (STT) ────────────────────────────
     function resolveRecognitionLang() {
-      if (langPref === 'zh') return 'zh-CN';
-      if (langPref === 'en') return 'en-US';
-      return lastDetectedLang === 'zh' ? 'zh-CN' : 'en-US';
+      const map = { zh: 'zh-CN', en: 'en-US', ja: 'ja-JP', ko: 'ko-KR', es: 'es-ES', fr: 'fr-FR' };
+      if (langPref !== 'auto' && map[langPref]) return map[langPref];
+      return map[lastDetectedLang] || 'en-US';
     }
 
     function canUseBackendSTT() {
@@ -1190,7 +1211,7 @@
         setState('thinking');
         setCaption(resolveRecognitionLang().startsWith('zh') ? '正在识别语音…' : 'Transcribing…', true);
         try {
-          const langParam = langPref === 'zh' || langPref === 'en' ? '?language=' + langPref : '';
+          const langParam = langPref !== 'auto' ? '?language=' + encodeURIComponent(langPref) : '';
           const sttUrl = bridge.getBackend() + '/stt' + langParam;
           const t0 = performance.now();
           console.log('[agent-voice] POST', sttUrl, 'bytes=' + blob.size, 'type=' + (blob.type || 'audio/webm'));
@@ -1212,9 +1233,10 @@
           const data = await resp.json();
           console.log('[agent-voice] /stt OK:', 'ms=' + dt, data);
           const text = (data && data.text ? String(data.text) : '').trim();
+          const sttLang = data && typeof data.language === 'string' ? data.language : null;
           if (text) {
             setCaption(text, false);
-            submitVoiceQuery(text);
+            submitVoiceQuery(text, sttLang);
           } else {
             console.warn('[agent-voice] /stt returned empty text (maxMicLevel=' + maxMicLevel.toFixed(4) + ')');
             setState('idle');
@@ -1607,9 +1629,10 @@
     });
 
     langBtn.addEventListener('click', () => {
-      const order = ['auto', 'zh', 'en'];
+      const order = ['auto', 'zh', 'en', 'ja', 'ko', 'es', 'fr'];
+      const labels = { auto: 'AUTO', zh: '中文', en: 'EN', ja: '日本語', ko: '한국어', es: 'ES', fr: 'FR' };
       langPref = order[(order.indexOf(langPref) + 1) % order.length];
-      langBtn.textContent = langPref === 'auto' ? 'AUTO' : langPref === 'zh' ? '中文' : 'EN';
+      langBtn.textContent = labels[langPref] || langPref.toUpperCase();
       langBtn.classList.toggle('active', langPref !== 'auto');
     });
 
