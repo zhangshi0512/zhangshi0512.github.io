@@ -502,7 +502,7 @@
           }
         };
         try { src.start(0); } catch {}
-      }, 850);
+      }, 450);
     }
 
     // ─── Speech Text Sanitizer & Sentence Chunker ────────────
@@ -1268,8 +1268,8 @@
           recorderSilenceStart = 0;
         } else if (recorderHasSpeech) {
           if (!recorderSilenceStart) recorderSilenceStart = now;
-          else if (now - recorderSilenceStart > 1500) {
-            console.log('[agent-voice] VAD detected 1.5s silence after speech -> auto-stopping');
+          else if (now - recorderSilenceStart > 950) {
+            console.log('[agent-voice] VAD detected 0.95s silence after speech -> auto-stopping');
             finishListening();
             return;
           }
