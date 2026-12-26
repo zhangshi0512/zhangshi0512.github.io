@@ -362,6 +362,7 @@
     let recorderSilenceStart = 0;
     let recorderStartedAt = 0;
     let recorderCancelled = false;
+    let isStartingRecorder = false;
 
     let turnAbort = null;
     let turnId = 0;
@@ -391,20 +392,38 @@
     }
 
     async function ensureMicAnalyser() {
-      if (micAnalyser || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+      if (micAnalyser && micStream && micStream.active) return;
+      releaseMicStream();
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        console.warn('[agent-voice] navigator.mediaDevices.getUserMedia unavailable');
+        return;
+      }
       try {
         const ctx = ensureAudioContext();
-        if (!ctx) return;
+        if (!ctx) {
+          console.warn('[agent-voice] AudioContext unavailable');
+          return;
+        }
+        console.log('[agent-voice] requesting getUserMedia...');
         micStream = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
+        const tracks = micStream.getAudioTracks().map((t) => ({
+          label: t.label,
+          readyState: t.readyState,
+          enabled: t.enabled,
+          muted: t.muted,
+          settings: typeof t.getSettings === 'function' ? t.getSettings() : null,
+        }));
+        console.log('[agent-voice] getUserMedia OK, audioCtx.state=' + ctx.state, tracks);
         micSource = ctx.createMediaStreamSource(micStream);
         micAnalyser = ctx.createAnalyser();
         micAnalyser.fftSize = 128;
         micAnalyser.smoothingTimeConstant = 0.75;
         micSource.connect(micAnalyser);
-      } catch {
-        // Mic analyser is visual-only; SpeechRecognition handles its own mic capture.
+      } catch (err) {
+        console.error('[agent-voice] getUserMedia failed:', err && err.name, err && err.message, err);
+        releaseMicStream();
       }
     }
 
@@ -901,10 +920,11 @@
       if (state !== 'listening') return;
 
       if (mediaRecorder && mediaRecorder.state === 'recording') {
+        console.log('[agent-voice] finishListening: stopping MediaRecorder, chunks=' + recordedChunks.length);
         stopRecorderVad();
         recorderCancelled = false;
         setCaption(resolveRecognitionLang().startsWith('zh') ? '正在识别语音…' : 'Transcribing…', true);
-        try { mediaRecorder.stop(); } catch { stopListening(); setState('idle'); }
+        try { mediaRecorder.stop(); } catch (err) { console.error('[agent-voice] mediaRecorder.stop() error:', err); stopListening(); setState('idle'); }
         return;
       }
 
@@ -954,15 +974,28 @@
     }
 
     async function startBackendRecorderSTT() {
+      if (isStartingRecorder) {
+        console.log('[agent-voice] startBackendRecorderSTT ignored (already starting)');
+        return;
+      }
+      isStartingRecorder = true;
       interruptTurn();
       stopListening();
       try {
         await ensureMicAnalyser();
         if (!micStream) throw new Error('Microphone stream unavailable');
-      } catch {
+      } catch (err) {
+        isStartingRecorder = false;
+        console.error('[agent-voice] startBackendRecorderSTT mic init failed:', err);
         fallbackForm.classList.add('visible');
         setState('idle');
         setCaption('Microphone permission denied — you can still type below.', true);
+        return;
+      }
+      isStartingRecorder = false;
+      if (!voiceModeActive) {
+        console.log('[agent-voice] voiceModeActive became false during mic init, aborting');
+        releaseMicStream();
         return;
       }
 
@@ -973,22 +1006,30 @@
       recorderHasSpeech = false;
       recorderSilenceStart = 0;
       recorderStartedAt = performance.now();
+      let maxMicLevel = 0;
+      let lastLogAt = 0;
 
       let mr;
       try {
         mr = mimeType ? new MediaRecorder(micStream, { mimeType }) : new MediaRecorder(micStream);
-      } catch {
+      } catch (err) {
+        console.error('[agent-voice] MediaRecorder constructor failed:', err, 'falling back to browser SpeechRecognition');
         releaseMicStream();
         startBrowserSpeechRecognition();
         return;
       }
       mediaRecorder = mr;
+      console.log('[agent-voice] MediaRecorder created, mimeType=' + (mr.mimeType || mimeType || 'default'));
 
       setState('listening');
       setCaption(resolveRecognitionLang().startsWith('zh') ? '正在录音，说完点击发送…' : 'Recording… tap when done.', true);
 
       mr.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+      };
+
+      mr.onerror = (e) => {
+        console.error('[agent-voice] MediaRecorder error event:', e && e.error, e);
       };
 
       mr.onstop = async () => {
@@ -999,9 +1040,22 @@
         mediaRecorder = null;
         releaseMicStream();
 
+        const elapsedMs = Math.round(performance.now() - recorderStartedAt);
+        const blob = new Blob(chunks, { type: mr.mimeType || mimeType || 'audio/webm' });
+        console.log('[agent-voice] MediaRecorder stopped:', {
+          wasCancelled,
+          voiceModeActive,
+          elapsedMs,
+          chunkCount: chunks.length,
+          blobSize: blob.size,
+          blobType: blob.type,
+          maxMicLevel: Number(maxMicLevel.toFixed(4)),
+          recorderHasSpeech,
+        });
+
         if (wasCancelled || !voiceModeActive) return;
-        const blob = new Blob(chunks, { type: mimeType || 'audio/webm' });
         if (blob.size < 1200) {
+          console.warn('[agent-voice] blob too small (<1200 bytes), skipping /stt');
           setState('idle');
           setCaption(resolveRecognitionLang().startsWith('zh') ? '录音太短，请点击后说话。' : 'Recording too short — tap and speak.', true);
           return;
@@ -1012,23 +1066,37 @@
         setCaption(resolveRecognitionLang().startsWith('zh') ? '正在识别语音…' : 'Transcribing…', true);
         try {
           const langParam = langPref === 'zh' || langPref === 'en' ? '?language=' + langPref : '';
-          const resp = await fetch(bridge.getBackend() + '/stt' + langParam, {
+          const sttUrl = bridge.getBackend() + '/stt' + langParam;
+          const t0 = performance.now();
+          console.log('[agent-voice] POST', sttUrl, 'bytes=' + blob.size, 'type=' + (blob.type || 'audio/webm'));
+          const resp = await fetch(sttUrl, {
             method: 'POST',
             headers: { 'Content-Type': blob.type || 'audio/webm' },
             body: blob,
           });
-          if (myTurn !== turnId || !voiceModeActive) return;
-          if (!resp.ok) throw new Error('STT HTTP ' + resp.status);
+          const dt = Math.round(performance.now() - t0);
+          if (myTurn !== turnId || !voiceModeActive) {
+            console.log('[agent-voice] /stt response ignored (turn superseded or voice mode closed)');
+            return;
+          }
+          if (!resp.ok) {
+            const errText = await resp.text().catch(() => '');
+            console.error('[agent-voice] /stt failed:', resp.status, 'ms=' + dt, errText);
+            throw new Error('STT HTTP ' + resp.status);
+          }
           const data = await resp.json();
+          console.log('[agent-voice] /stt OK:', 'ms=' + dt, data);
           const text = (data && data.text ? String(data.text) : '').trim();
           if (text) {
             setCaption(text, false);
             submitVoiceQuery(text);
           } else {
+            console.warn('[agent-voice] /stt returned empty text (maxMicLevel=' + maxMicLevel.toFixed(4) + ')');
             setState('idle');
             setCaption(resolveRecognitionLang().startsWith('zh') ? '没听清楚，点击再试一次。' : "Didn't catch that — tap to retry.", true);
           }
-        } catch {
+        } catch (err) {
+          console.error('[agent-voice] /stt exception:', err);
           if (myTurn !== turnId || !voiceModeActive) return;
           fallbackForm.classList.add('visible');
           setState('idle');
@@ -1037,6 +1105,7 @@
       };
 
       mr.start(200);
+      console.log('[agent-voice] MediaRecorder started, state=' + mr.state);
 
       // Lightweight energy VAD: auto-stop after 1.5s of silence once user has spoken
       function monitorVad() {
@@ -1047,18 +1116,31 @@
         recorderVadRaf = requestAnimationFrame(monitorVad);
         const now = performance.now();
         const level = sampleAnalyserLevel(micAnalyser);
+        if (level > maxMicLevel) maxMicLevel = level;
+        if (now - lastLogAt > 1000) {
+          lastLogAt = now;
+          console.log('[agent-voice] recording...', {
+            elapsedMs: Math.round(now - recorderStartedAt),
+            level: Number(level.toFixed(4)),
+            maxMicLevel: Number(maxMicLevel.toFixed(4)),
+            chunks: recordedChunks.length,
+            hasSpeech: recorderHasSpeech,
+          });
+        }
         if (level > 0.065) {
           recorderHasSpeech = true;
           recorderSilenceStart = 0;
         } else if (recorderHasSpeech) {
           if (!recorderSilenceStart) recorderSilenceStart = now;
           else if (now - recorderSilenceStart > 1500) {
+            console.log('[agent-voice] VAD detected 1.5s silence after speech -> auto-stopping');
             finishListening();
             return;
           }
         }
         // Cap single clip at 25s
         if (now - recorderStartedAt > 25000) {
+          console.log('[agent-voice] 25s recording cap reached -> auto-stopping');
           finishListening();
         }
       }
@@ -1352,6 +1434,7 @@
     }
 
     function handlePrimaryAction() {
+      console.log('[agent-voice] handlePrimaryAction, state=' + state + ', isStartingRecorder=' + isStartingRecorder);
       ensureAudioContext();
       if (state === 'idle') {
         startListening();
@@ -1359,6 +1442,7 @@
         finishListening();
       } else if (state === 'thinking' || state === 'speaking') {
         // Barge-in!
+        console.log('[agent-voice] barge-in interrupt');
         interruptTurn();
         if (hasAnySpeechInput()) startListening();
         else setState('idle');
