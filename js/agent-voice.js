@@ -550,35 +550,64 @@
             return;
           }
 
-          // Aggressive first-clause split for ultra-low TTFA
-          const minLen = emittedFirst ? 14 : 8;
-          const punctRe = emittedFirst ? /[。！？.!?;；\n]/ : /[，,。！？.!?;；:\n]/;
-          let splitIdx = -1;
+          // First chunk: emit at the first sentence end (>=18 chars) or non-numeric comma (>=40 chars)
+          // for fast TTFA without fragmenting numbers like "120,000".
+          // Subsequent chunks: group full sentences up to ~180 chars so a 4-5 sentence reply
+          // needs only 2-3 smooth TTS calls instead of 12 choppy fragments!
+          if (!emittedFirst) {
+            let splitIdx = -1;
+            for (let i = 18; i < buffer.length; i++) {
+              const ch = buffer[i];
+              if (/[。！？.!?\n]/.test(ch) && !(ch === '.' && /\d/.test(buffer[i + 1] || ''))) {
+                splitIdx = i + 1;
+                break;
+              }
+            }
+            if (splitIdx === -1 && buffer.length >= 48) {
+              for (let i = 34; i < buffer.length; i++) {
+                const ch = buffer[i];
+                if (/[，；;:]/.test(ch) || (ch === ',' && !/\d/.test(buffer[i + 1] || ''))) {
+                  splitIdx = i + 1;
+                  break;
+                }
+              }
+            }
+            if (splitIdx === -1) return;
+            const slice = buffer.slice(0, splitIdx);
+            buffer = buffer.slice(splitIdx);
+            const clean = cleanSpeechChunk(slice);
+            if (clean) {
+              emittedFirst = true;
+              onSentence(clean);
+            }
+            continue;
+          }
 
-          for (let i = minLen - 1; i < buffer.length; i++) {
-            if (punctRe.test(buffer[i])) {
+          // Subsequent chunks: wait until we have ~160 chars, then split at the latest sentence end
+          if (buffer.length < 150) return;
+          let splitIdx = -1;
+          for (let i = buffer.length - 1; i >= 45; i--) {
+            const ch = buffer[i];
+            if (/[。！？.!?\n]/.test(ch) && !(ch === '.' && /\d/.test(buffer[i + 1] || ''))) {
               splitIdx = i + 1;
               break;
             }
           }
-
-          // Soft comma split for long sentences so audio stays snappy
-          if (splitIdx === -1 && buffer.length >= 60) {
-            for (let i = 30; i < buffer.length; i++) {
-              if (/[，,、]/.test(buffer[i])) {
+          if (splitIdx === -1 && buffer.length >= 240) {
+            for (let i = buffer.length - 1; i >= 120; i--) {
+              const ch = buffer[i];
+              if (/[，；;]/.test(ch) || (ch === ',' && !/\d/.test(buffer[i + 1] || ''))) {
                 splitIdx = i + 1;
                 break;
               }
             }
           }
-
           if (splitIdx === -1) return;
 
           const slice = buffer.slice(0, splitIdx);
           buffer = buffer.slice(splitIdx);
           const clean = cleanSpeechChunk(slice);
           if (clean) {
-            emittedFirst = true;
             onSentence(clean);
           }
         }
@@ -600,7 +629,7 @@
       let currentTurnId = 0;
       let onAllFinished = null;
       let inFlightFetches = 0;
-      const MAX_PREFETCH = 2;
+      const MAX_PREFETCH = 1;
 
       function reset(newTurnId, doneCb) {
         stop();
@@ -663,13 +692,22 @@
         }
         for (let attempt = 1; attempt <= 2; attempt++) {
           const t0 = performance.now();
+          const reqController = new AbortController();
+          const reqTimeout = setTimeout(() => reqController.abort(), 9000);
+          const onParentAbort = () => reqController.abort();
+          if (signal) {
+            if (signal.aborted) reqController.abort();
+            else signal.addEventListener('abort', onParentAbort, { once: true });
+          }
           try {
             const resp = await fetch(bridge.getBackend() + '/tts', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ text, language: lang }),
-              signal,
+              signal: reqController.signal,
             });
+            clearTimeout(reqTimeout);
+            if (signal) signal.removeEventListener('abort', onParentAbort);
             const dt = Math.round(performance.now() - t0);
             if (resp.status === 204) {
               console.log('[agent-voice] TTS 204 empty (ms=' + dt + ')');
@@ -678,7 +716,7 @@
             if (!resp.ok) {
               console.warn('[agent-voice] TTS HTTP ' + resp.status + ' (attempt ' + attempt + ', ms=' + dt + ')');
               if (attempt === 1 && resp.status >= 500) {
-                await new Promise((r) => setTimeout(r, 350));
+                await new Promise((r) => setTimeout(r, 250));
                 continue;
               }
               return { fallback: true, text, lang };
@@ -700,10 +738,12 @@
             });
             return { audioBuffer, text, lang };
           } catch (err) {
-            if (err && err.name === 'AbortError') return { aborted: true };
+            clearTimeout(reqTimeout);
+            if (signal) signal.removeEventListener('abort', onParentAbort);
+            if (signal && signal.aborted) return { aborted: true };
             console.error('[agent-voice] TTS fetch/decode error (attempt ' + attempt + '):', err);
             if (attempt === 1) {
-              await new Promise((r) => setTimeout(r, 350));
+              await new Promise((r) => setTimeout(r, 250));
               continue;
             }
             return { fallback: true, text, lang };
