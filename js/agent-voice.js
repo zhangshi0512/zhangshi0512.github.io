@@ -272,7 +272,7 @@
         <div class="ac-voice-pill"><span class="ac-voice-pill-dot"></span><span id="ac-voice-state-label">READY</span></div>
         <div class="ac-voice-toggles">
           <button class="ac-voice-chip" id="ac-voice-lang" type="button" title="Speech recognition language">AUTO</button>
-          <button class="ac-voice-chip active" id="ac-voice-handsfree" type="button" title="Auto-listen after Simon finishes speaking">AUTO-LOOP</button>
+          <button class="ac-voice-chip" id="ac-voice-handsfree" type="button" title="Auto-listen after Simon finishes speaking">AUTO-LOOP</button>
         </div>
       </div>
       <div class="ac-voice-orb-wrap" id="ac-voice-orb-wrap" role="button" tabindex="0" aria-label="Tap to speak or interrupt">
@@ -337,7 +337,7 @@
     let state = 'idle'; // 'idle' | 'listening' | 'thinking' | 'speaking'
     let langPref = 'auto'; // 'auto' | 'zh' | 'en'
     let lastDetectedLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
-    let handsFree = true;
+    let handsFree = false;
     let isMuted = false;
 
     let audioCtx = null;
