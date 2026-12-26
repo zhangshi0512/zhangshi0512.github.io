@@ -591,7 +591,7 @@
       };
     }
 
-    // ─── Streaming Audio Queue (Prefetch + Web Audio) ────────
+    // ─── Streaming Audio Queue (Prefetch max 2 + Web Audio) ──
     function createAudioQueue() {
       const items = [];
       let playing = false;
@@ -599,6 +599,8 @@
       let streamFinished = false;
       let currentTurnId = 0;
       let onAllFinished = null;
+      let inFlightFetches = 0;
+      const MAX_PREFETCH = 2;
 
       function reset(newTurnId, doneCb) {
         stop();
@@ -611,6 +613,7 @@
         items.length = 0;
         playing = false;
         streamFinished = false;
+        inFlightFetches = 0;
         if (activeSource) {
           try { activeSource.onended = null; activeSource.stop(); } catch {}
           activeSource = null;
@@ -620,19 +623,31 @@
         }
       }
 
+      function kickPrefetch() {
+        for (let i = 0; i < items.length && inFlightFetches < MAX_PREFETCH; i++) {
+          const it = items[i];
+          if (!it.bufferPromise) {
+            inFlightFetches++;
+            it.bufferPromise = fetchTTSBuffer(it.text, it.lang, it.signal)
+              .finally(() => {
+                inFlightFetches = Math.max(0, inFlightFetches - 1);
+                kickPrefetch();
+              });
+          }
+        }
+      }
+
       function enqueue(text, lang, signal) {
         if (!text || currentTurnId !== turnId) return;
-        const item = {
-          text,
-          lang,
-          bufferPromise: fetchTTSBuffer(text, lang, signal),
-        };
-        items.push(item);
+        console.log('[agent-voice] TTS enqueue:', { lang, len: text.length, preview: text.slice(0, 40) });
+        items.push({ text, lang, signal, bufferPromise: null });
+        kickPrefetch();
         if (!playing) pump();
       }
 
       function markStreamFinished() {
         streamFinished = true;
+        console.log('[agent-voice] TTS streamFinished, remaining queue=' + items.length + ', playing=' + playing);
         if (!playing && items.length === 0 && onAllFinished) {
           const cb = onAllFinished;
           onAllFinished = null;
@@ -642,38 +657,88 @@
 
       async function fetchTTSBuffer(text, lang, signal) {
         const ctx = ensureAudioContext();
-        if (!ctx) return { fallback: true, text, lang };
-        try {
-          const resp = await fetch(bridge.getBackend() + '/tts', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text, language: lang }),
-            signal,
-          });
-          if (resp.status === 204) return { empty: true };
-          if (!resp.ok) return { fallback: true, text, lang };
-          const arr = await resp.arrayBuffer();
-          if (!arr || !arr.byteLength) return { empty: true };
-          const audioBuffer = await ctx.decodeAudioData(arr);
-          return { audioBuffer, text, lang };
-        } catch (err) {
-          if (err && err.name === 'AbortError') return { aborted: true };
+        if (!ctx) {
+          console.warn('[agent-voice] TTS: no AudioContext, using speechSynthesis fallback');
           return { fallback: true, text, lang };
         }
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          const t0 = performance.now();
+          try {
+            const resp = await fetch(bridge.getBackend() + '/tts', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text, language: lang }),
+              signal,
+            });
+            const dt = Math.round(performance.now() - t0);
+            if (resp.status === 204) {
+              console.log('[agent-voice] TTS 204 empty (ms=' + dt + ')');
+              return { empty: true };
+            }
+            if (!resp.ok) {
+              console.warn('[agent-voice] TTS HTTP ' + resp.status + ' (attempt ' + attempt + ', ms=' + dt + ')');
+              if (attempt === 1 && resp.status >= 500) {
+                await new Promise((r) => setTimeout(r, 350));
+                continue;
+              }
+              return { fallback: true, text, lang };
+            }
+            const provider = resp.headers.get('x-tts-provider') || 'unknown';
+            const arr = await resp.arrayBuffer();
+            if (!arr || !arr.byteLength) {
+              console.warn('[agent-voice] TTS empty body (provider=' + provider + ')');
+              return { empty: true };
+            }
+            // Copy ArrayBuffer before decodeAudioData (Safari/Chrome detach buffer on decode)
+            const audioBuffer = await ctx.decodeAudioData(arr.slice(0));
+            console.log('[agent-voice] TTS OK:', {
+              provider,
+              ms: dt,
+              bytes: arr.byteLength,
+              durationSec: Number(audioBuffer.duration.toFixed(2)),
+              preview: text.slice(0, 30),
+            });
+            return { audioBuffer, text, lang };
+          } catch (err) {
+            if (err && err.name === 'AbortError') return { aborted: true };
+            console.error('[agent-voice] TTS fetch/decode error (attempt ' + attempt + '):', err);
+            if (attempt === 1) {
+              await new Promise((r) => setTimeout(r, 350));
+              continue;
+            }
+            return { fallback: true, text, lang };
+          }
+        }
+        return { fallback: true, text, lang };
       }
 
       function playSpeechSynthesisFallback(text, lang) {
         return new Promise((resolve) => {
           if (isMuted || !window.speechSynthesis) { resolve(); return; }
+          console.warn('[agent-voice] playing speechSynthesis fallback:', text.slice(0, 35));
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(safetyTimer);
+            resolve();
+          };
+          // Chrome speechSynthesis occasionally never fires onend — cap wait so queue never hangs!
+          const maxWaitMs = Math.min(18000, Math.max(4000, text.length * 260));
+          const safetyTimer = setTimeout(() => {
+            console.warn('[agent-voice] speechSynthesis fallback timed out after ' + maxWaitMs + 'ms');
+            try { window.speechSynthesis.cancel(); } catch {}
+            done();
+          }, maxWaitMs);
           try {
             const utter = new SpeechSynthesisUtterance(text);
             utter.lang = lang === 'zh' ? 'zh-CN' : 'en-US';
             utter.rate = 1.05;
-            utter.onend = () => resolve();
-            utter.onerror = () => resolve();
+            utter.onend = done;
+            utter.onerror = done;
             window.speechSynthesis.speak(utter);
           } catch {
-            resolve();
+            done();
           }
         });
       }
@@ -684,7 +749,11 @@
         const myTurn = currentTurnId;
 
         while (items.length > 0 && myTurn === turnId) {
+          kickPrefetch();
           const next = items.shift();
+          if (!next.bufferPromise) {
+            next.bufferPromise = fetchTTSBuffer(next.text, next.lang, next.signal);
+          }
           const result = await next.bufferPromise;
           if (myTurn !== turnId || !result || result.aborted || result.empty) continue;
 
@@ -694,6 +763,19 @@
           setCaption(result.text, false);
 
           if (result.audioBuffer && audioCtx && masterGain) {
+            if (audioCtx.state === 'suspended') {
+              try {
+                await audioCtx.resume();
+                console.log('[agent-voice] resumed suspended AudioContext before playback');
+              } catch (err) {
+                console.warn('[agent-voice] AudioContext.resume() failed:', err);
+              }
+            }
+            console.log('[agent-voice] playing buffer:', {
+              durationSec: Number(result.audioBuffer.duration.toFixed(2)),
+              audioCtxState: audioCtx.state,
+              muted: isMuted,
+            });
             await new Promise((resolve) => {
               if (myTurn !== turnId) { resolve(); return; }
               const src = audioCtx.createBufferSource();
@@ -704,7 +786,10 @@
                 if (activeSource === src) activeSource = null;
                 resolve();
               };
-              try { src.start(0); } catch { resolve(); }
+              try { src.start(0); } catch (err) {
+                console.error('[agent-voice] AudioBufferSourceNode.start error:', err);
+                resolve();
+              }
             });
           } else if (result.fallback) {
             await playSpeechSynthesisFallback(result.text, result.lang);
@@ -1093,7 +1178,18 @@
           } else {
             console.warn('[agent-voice] /stt returned empty text (maxMicLevel=' + maxMicLevel.toFixed(4) + ')');
             setState('idle');
-            setCaption(resolveRecognitionLang().startsWith('zh') ? '没听清楚，点击再试一次。' : "Didn't catch that — tap to retry.", true);
+            const silentMic = maxMicLevel < 0.002;
+            const trackLabel = (micStream && micStream.getAudioTracks()[0] && micStream.getAudioTracks()[0].label) || '';
+            setCaption(
+              silentMic
+                ? (resolveRecognitionLang().startsWith('zh')
+                    ? '未检测到麦克风声音（音量 0' + (trackLabel ? ' · ' + trackLabel : '') + '），请检查浏览器麦克风设备。'
+                    : 'No microphone signal detected (level 0). Check your browser mic device.')
+                : (resolveRecognitionLang().startsWith('zh')
+                    ? '没听清楚，点击再试一次。'
+                    : "Didn't catch that — tap to retry."),
+              true
+            );
           }
         } catch (err) {
           console.error('[agent-voice] /stt exception:', err);
