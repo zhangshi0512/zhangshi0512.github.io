@@ -1281,13 +1281,13 @@
       const resp = await fetch(BACKEND + '/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: JSON.stringify(Object.assign({
           query,
           history: history.slice(-MAX_HISTORY),
           model: 'default',
           language: queryLanguage,
           mode: chatMode,
-        }),
+        }, opts.routeHint ? { route_hint: opts.routeHint } : {})),
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
@@ -1411,9 +1411,9 @@
         console.error('[agent-chat]', err);
       } else {
         setStatus('Ready', '');
-        // Speculative rollback: if cancelled before AI produced any answer (e.g. user resumed
-        // speaking mid-thought and utterances will be merged), remove the partial turn cleanly.
-        if (!agentText.trim()) {
+        // Speculative rollback: only roll back if cancelled before AI produced any spoken/text answer.
+        const hasSpoken = typeof opts.hasSpoken === 'function' ? opts.hasSpoken() : false;
+        if (!hasSpoken && !agentText.trim()) {
           if (userMsgDiv && userMsgDiv.parentNode) userMsgDiv.remove();
           const idx = history.lastIndexOf(userHistoryEntry);
           if (idx !== -1) history.splice(idx, 1);
@@ -1707,6 +1707,169 @@
     return healthPromise;
   }
 
+  function appendVoiceTurn(userText, assistantText) {
+    const u = (userText || '').trim();
+    const a = (assistantText || '').trim();
+    if (u) {
+      appendMessage('user', escapeHtml(u));
+      history.push({ role: 'user', content: u });
+    }
+    if (a) {
+      const msgEl = appendMessage('agent', renderMarkdown(a, false));
+      msgEl.classList.remove('ac-msg-streaming');
+      history.push({ role: 'assistant', content: a });
+    }
+    if (history.length > MAX_HISTORY) history = history.slice(-MAX_HISTORY);
+    scrollBottom();
+  }
+
+  function renderSourcesBar(targetDiv, sources, opts) {
+    if (!targetDiv || !Array.isArray(sources) || !sources.length) return;
+    const isZh = opts && opts.language === 'zh';
+    const bar = document.createElement('div');
+    bar.className = 'ac-sources-bar';
+    const label = document.createElement('span');
+    label.className = 'ac-sources-label';
+    label.textContent = isZh ? '来源' : 'Sources';
+    bar.appendChild(label);
+    sources.forEach((s, i) => {
+      const chip = document.createElement('button');
+      chip.className = 'ac-source-chip ac-source-chip-' + (s.kind || 'output');
+      chip.type = 'button';
+      chip.textContent = String(i + 1);
+      chip.title = sourceKindLabel(s.kind, isZh) + ' · ' + s.title;
+      chip.setAttribute('aria-label', (isZh ? '来源 ' : 'Source ') + (i + 1) + ': ' +
+        sourceKindLabel(s.kind, isZh) + ' · ' + s.title);
+      chip.addEventListener('click', () => openSourcePopup(s, i + 1, isZh));
+      bar.appendChild(chip);
+    });
+    targetDiv.appendChild(bar);
+    if (opts && opts.webAnswer) {
+      const note = document.createElement('div');
+      note.className = 'ac-sources-note';
+      note.textContent = isZh
+        ? '本回答基于实时网络检索，非 Simon 本人的产出、收藏或观点。'
+        : 'Based on live web search — not Simon\'s own work, collection, or view.';
+      targetDiv.appendChild(note);
+    } else if (opts && opts.lowConfidence) {
+      const note = document.createElement('div');
+      note.className = 'ac-sources-note';
+      note.textContent = isZh
+        ? '检索置信度较低，以上来源仅供参考。'
+        : 'Low retrieval confidence — sources shown for reference only.';
+      targetDiv.appendChild(note);
+    }
+  }
+
+  /**
+   * Decoupled background voice query: runs /chat SSE without blocking foreground UI/isStreaming,
+   * and commits the finished user+assistant pair cleanly into the panel & history on completion.
+   */
+  async function runBgVoiceQuery(query, options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    const externalSignal = opts.signal || null;
+    const queryLanguage = (typeof opts.language === 'string' && opts.language) ? opts.language : 'auto';
+    const historySnapshot = history.slice(-MAX_HISTORY);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 120000);
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort();
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    let fullText = '';
+    let selectedSources = [];
+    let lowConfidence = false;
+    let webAnswer = false;
+    try {
+      const resp = await fetch(BACKEND + '/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({
+          query,
+          history: historySnapshot,
+          model: 'default',
+          language: queryLanguage,
+          mode: 'voice',
+        }, opts.routeHint ? { route_hint: opts.routeHint } : {})),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+      if (!resp.ok) throw new Error('Server responded ' + resp.status);
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      function handleBlock(block) {
+        let currentEvent = '';
+        const dataLines = [];
+        for (const rawLine of block.split(/\r?\n/)) {
+          const line = rawLine.trimEnd();
+          if (line.startsWith('event:')) currentEvent = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+        }
+        if (!dataLines.length) return;
+        let data = null;
+        try { data = JSON.parse(dataLines.join('\n')); } catch { return; }
+        if (currentEvent === 'chunk' && data && data.content) {
+          fullText += data.content;
+        } else if (currentEvent === 'rollback') {
+          fullText = '';
+        } else if (currentEvent === 'evidence_selected' && data && Array.isArray(data.sources)) {
+          selectedSources = data.sources.filter((s) => s && s.title);
+          lowConfidence = data.low_confidence === true;
+          webAnswer = data.web_answer === true;
+          if (typeof opts.onSources === 'function') {
+            opts.onSources(selectedSources, { language: queryLanguage, lowConfidence, webAnswer });
+          }
+        }
+      }
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split(/\r?\n\r?\n/);
+        buffer = blocks.pop() || '';
+        blocks.forEach(handleBlock);
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) handleBlock(buffer);
+      if (externalSignal && externalSignal.aborted) {
+        if (typeof opts.onError === 'function') opts.onError(new Error('aborted'), { cancelled: true });
+        return;
+      }
+      const trimmedText = fullText.trim();
+      if (trimmedText) {
+        const displayUser = (opts.displayQuery || query).trim();
+        appendMessage('user', escapeHtml(displayUser));
+        history.push({ role: 'user', content: displayUser });
+        const msgEl = appendMessage('agent', renderMarkdown(trimmedText, false));
+        msgEl.classList.remove('ac-msg-streaming');
+        renderSourcesBar(msgEl, selectedSources, {
+          language: queryLanguage,
+          lowConfidence,
+          webAnswer,
+        });
+        history.push({ role: 'assistant', content: trimmedText });
+        if (history.length > MAX_HISTORY) history = history.slice(-MAX_HISTORY);
+        scrollBottom();
+      }
+      if (typeof opts.onComplete === 'function') {
+        opts.onComplete(trimmedText, {
+          language: queryLanguage,
+          sources: selectedSources,
+          lowConfidence,
+          webAnswer,
+        });
+      }
+    } catch (err) {
+      clearTimeout(timeoutId);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+      const cancelled = !!(externalSignal && externalSignal.aborted);
+      if (typeof opts.onError === 'function') opts.onError(err, { cancelled });
+    }
+  }
+
   window.__SimonChatBridge = Object.freeze({
     getBackend: () => BACKEND,
     getHealth: () => lastHealth,
@@ -1714,12 +1877,15 @@
     getPanel: () => panel,
     getVoiceToggleBtn: () => voiceToggleBtn,
     getVoiceInputBtn: () => voiceInputBtn,
+    getHistory: () => history.slice(-6),
     isOpen: () => isOpen,
     isStreaming: () => isStreaming,
     openPanel,
     closePanel,
     setStatus,
     openSourcePopup,
+    appendVoiceTurn,
+    runBgVoiceQuery,
     sendVoiceQuery: (query, opts) => sendMessage(query, Object.assign({}, opts, { mode: 'voice' })),
   });
 

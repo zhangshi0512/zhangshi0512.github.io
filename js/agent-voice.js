@@ -364,11 +364,14 @@
     let duplexLastLogAt = 0;
     let duplexStarting = false;
 
-    // Turn-taking: semantic EOT grace window + thinking-phase utterance merging
+    // Turn-taking: semantic EOT grace window + decoupled foreground/background RAG job
     let pendingUtterance = null; // { text, lang }
     let pendingGraceTimer = null;
     let activeThinkingUtterance = null; // { text, lang } while waiting for first audio
     let duplexCooldownUntil = 0; // post-TTS echo guard so speaker tail doesn't re-trigger mic
+    let fgHasSpoken = false; // true once current foreground turn actually started audio playback
+    let bgJob = null; // { id, query, displayQuery, lang, startedAt, status, abort, resultText, resultSources, resultMeta, resultLang, hadForegroundDetour }
+    let bgJobSeq = 0;
 
     let recognition = null;
     let interimTranscript = '';
@@ -846,6 +849,7 @@
           activeThinkingUtterance = null;
           pendingUtterance = null;
           clearPendingGrace();
+          fgHasSpoken = true;
           stopFiller(120);
           setState('speaking');
           setCaption(result.text, false);
@@ -951,15 +955,234 @@
       }
     }
 
+    function cancelBgJob() {
+      if (!bgJob) return;
+      bgJob.status = 'cancelled';
+      if (bgJob.abort) {
+        try { bgJob.abort.abort(); } catch {}
+      }
+      bgJob = null;
+    }
+
     function interruptTurn() {
       turnId++;
       activeThinkingUtterance = null;
+      fgHasSpoken = false;
       stopFiller(0);
       audioQueue.stop();
       if (turnAbort) {
         turnAbort.abort();
         turnAbort = null;
       }
+    }
+
+    function isFgBusy() {
+      return state === 'speaking' || state === 'listening' || duplexCapturing;
+    }
+
+    function finishFgAndMaybeDeliverBg(lang, myTurn, opts) {
+      if (myTurn !== turnId || !voiceModeActive) return;
+      const keepThinkingIfBgRunning = !!(opts && opts.keepThinkingIfBgRunning);
+      duplexCooldownUntil = performance.now() + 650;
+      duplexOnsetAt = 0;
+      duplexBargeAt = 0;
+      if (bgJob && bgJob.status === 'ready') {
+        maybeDeliverBgResult();
+        return;
+      }
+      if (keepThinkingIfBgRunning && bgJob && bgJob.status === 'running') {
+        setState('thinking');
+        const isZh = (lang || resolveRecognitionLang()).startsWith('zh');
+        setCaption(isZh ? '还在整理刚才的资料…' : 'Still pulling up your answer…', true);
+        return;
+      }
+      setState('idle');
+      if (duplexEnabled && duplexActive) {
+        const isZh = (lang || resolveRecognitionLang()).startsWith('zh');
+        setCaption(
+          isZh ? '全双工监听中，随时开口说话…' : 'Duplex live — just speak anytime…',
+          true
+        );
+      }
+    }
+
+    function speakTextImmediate(text, lang, myTurn, onDone) {
+      const clean = (text || '').trim();
+      if (!clean || myTurn !== turnId || !voiceModeActive) {
+        if (onDone) onDone();
+        return;
+      }
+      turnAbort = new AbortController();
+      const signal = turnAbort.signal;
+      const chunker = createSentenceChunker((sentence) => {
+        if (myTurn !== turnId) return;
+        audioQueue.enqueue(sentence, lang, signal);
+      });
+      audioQueue.reset(myTurn, () => {
+        if (onDone) onDone();
+      });
+      chunker.feed(clean);
+      chunker.flush();
+      audioQueue.markStreamFinished();
+    }
+
+    function maybeDeliverBgResult() {
+      if (!bgJob || bgJob.status !== 'ready' || !voiceModeActive) return;
+      if (isFgBusy()) return;
+      const job = bgJob;
+      bgJob = null;
+      const text = (job.resultText || '').trim();
+      if (!text) {
+        setState('idle');
+        return;
+      }
+      interruptTurn();
+      const myTurn = turnId;
+      const resolvedLang = job.resultLang || job.lang || 'auto';
+      const isZh = resolvedLang === 'zh' || (resolvedLang === 'auto' && /[\u4e00-\u9fff]/.test(text));
+      const spokenText = job.hadForegroundDetour
+        ? (isZh ? ('刚才帮你查的问题有结果了。' + text) : ('By the way, I have the answer to your earlier question. ' + text))
+        : text;
+      console.log('[agent-voice] Delivering completed bgJob seamlessly:', {
+        jobId: job.id,
+        detour: !!job.hadForegroundDetour,
+        chars: spokenText.length,
+      });
+      sourcesEl.innerHTML = '';
+      if (job.resultSources && job.resultSources.length) {
+        renderSources(job.resultSources, job.resultMeta);
+      }
+      speakTextImmediate(spokenText, resolvedLang, myTurn, () => {
+        finishFgAndMaybeDeliverBg(resolvedLang, myTurn);
+      });
+    }
+
+    function launchBgJob(searchQuery, displayQuery, resolvedLang, routeHint) {
+      cancelBgJob();
+      const jobId = ++bgJobSeq;
+      const abort = new AbortController();
+      const job = {
+        id: jobId,
+        query: searchQuery,
+        displayQuery: displayQuery || searchQuery,
+        lang: resolvedLang,
+        startedAt: performance.now(),
+        status: 'running',
+        abort,
+        resultText: '',
+        resultSources: [],
+        resultMeta: null,
+        resultLang: resolvedLang,
+        hadForegroundDetour: false,
+      };
+      bgJob = job;
+      console.log('[agent-voice] Launched decoupled bgJob:', { jobId, routeHint, query: searchQuery });
+
+      if (typeof bridge.runBgVoiceQuery !== 'function') {
+        console.warn('[agent-voice] bridge.runBgVoiceQuery unavailable');
+        bgJob = null;
+        return null;
+      }
+      bridge.runBgVoiceQuery(searchQuery, {
+        displayQuery: job.displayQuery,
+        language: resolvedLang,
+        routeHint,
+        signal: abort.signal,
+        onSources: (sources, meta) => {
+          if (!bgJob || bgJob.id !== jobId) return;
+          job.resultSources = sources;
+          job.resultMeta = meta;
+        },
+        onComplete: (fullText, meta) => {
+          if (!bgJob || bgJob.id !== jobId || job.status === 'cancelled') return;
+          job.resultText = fullText || '';
+          job.resultLang = (meta && meta.language) || resolvedLang;
+          job.status = 'ready';
+          console.log('[agent-voice] bgJob ready:', {
+            jobId,
+            elapsedMs: Math.round(performance.now() - job.startedAt),
+            chars: job.resultText.length,
+            fgState: state,
+          });
+          if (!isFgBusy()) {
+            maybeDeliverBgResult();
+          }
+        },
+        onError: (err, info) => {
+          if (!bgJob || bgJob.id !== jobId) return;
+          if (info && info.cancelled) return;
+          console.error('[agent-voice] bgJob error:', err);
+          bgJob = null;
+          if (!isFgBusy()) {
+            setState('idle');
+            const isZh = resolvedLang === 'zh';
+            setCaption(isZh ? '后台检索失败，请重试。' : 'Background lookup failed — please retry.', true);
+          }
+        },
+      });
+      return job;
+    }
+
+    function sendForegroundVoiceQuery(trimmed, resolvedLang, queryLang, routeHint, useFallbackFiller) {
+      const myTurn = turnId;
+      turnAbort = new AbortController();
+      const signal = turnAbort.signal;
+      fgHasSpoken = false;
+
+      sourcesEl.innerHTML = '';
+      activeThinkingUtterance = { text: trimmed, lang: resolvedLang };
+      setState('thinking');
+      setCaption(
+        routeHint === 'persona_only'
+          ? (queryLang === 'zh' ? '正在组织回答…' : 'Thinking…')
+          : (queryLang === 'zh' ? '正在整理回答…' : 'Looking that up…'),
+        true
+      );
+      if (useFallbackFiller) scheduleFiller(resolvedLang, myTurn);
+
+      const chunker = createSentenceChunker((sentence) => {
+        if (myTurn !== turnId) return;
+        audioQueue.enqueue(sentence, resolvedLang, signal);
+      });
+
+      audioQueue.reset(myTurn, () => {
+        finishFgAndMaybeDeliverBg(queryLang, myTurn);
+      });
+
+      bridge.sendVoiceQuery(trimmed, {
+        signal,
+        language: resolvedLang,
+        routeHint: routeHint || undefined,
+        hasSpoken: () => fgHasSpoken,
+        onTransient: (msg) => {
+          if (myTurn === turnId && state === 'thinking' && routeHint !== 'persona_only') {
+            setCaption(msg, true);
+          }
+        },
+        onSources: (sources, meta) => {
+          if (myTurn === turnId) renderSources(sources, meta);
+        },
+        onChunk: (delta) => {
+          if (myTurn === turnId) chunker.feed(delta);
+        },
+        onRollback: () => {
+          if (myTurn === turnId) chunker.reset();
+        },
+        onDone: () => {
+          if (myTurn !== turnId) return;
+          chunker.flush();
+          audioQueue.markStreamFinished();
+        },
+        onError: (_err, info) => {
+          if (myTurn !== turnId) return;
+          stopFiller(0);
+          audioQueue.stop();
+          if (!info || !info.cancelled) {
+            setState('idle');
+            setCaption(queryLang === 'zh' ? '连接中断，点击流体球重试。' : 'Connection lost. Tap the orb to retry.', true);
+          }
+        },
+      });
     }
 
     function isLikelyIncompleteUtterance(text) {
@@ -1005,7 +1228,7 @@
       return 'auto';
     }
 
-    function submitVoiceQuery(query, detectedLang) {
+    async function submitVoiceQuery(query, detectedLang) {
       const trimmed = (query || '').trim();
       if (!trimmed) {
         setState('idle');
@@ -1015,73 +1238,153 @@
       interruptTurn();
 
       const myTurn = turnId;
-      turnAbort = new AbortController();
-      const signal = turnAbort.signal;
-
       const resolvedLang = (langPref !== 'auto' ? langPref : null)
         || (detectedLang && detectedLang !== 'auto' ? detectedLang : null)
         || detectClientScriptLang(trimmed);
       const queryLang = resolvedLang === 'auto' ? 'en' : resolvedLang;
       if (resolvedLang !== 'auto') lastDetectedLang = resolvedLang;
 
-      sourcesEl.innerHTML = '';
-      activeThinkingUtterance = { text: trimmed, lang: resolvedLang };
       setState('thinking');
-      setCaption(queryLang === 'zh' ? '正在翻看 Simon 的笔记…' : "Checking Simon's notes…", true);
-      scheduleFiller(resolvedLang, myTurn);
+      setCaption(queryLang === 'zh' ? '理解中…' : 'Listening…', true);
 
-      const chunker = createSentenceChunker((sentence) => {
-        if (myTurn !== turnId) return;
-        audioQueue.enqueue(sentence, resolvedLang, signal);
-      });
-
-      audioQueue.reset(myTurn, () => {
+      // Call semantic voice router (Groq gpt-oss-120b low reasoning) to decide intent
+      // without regexes AND without aborting any active background retrieval job.
+      let route = null;
+      try {
+        const routerPayload = {
+          query: trimmed,
+          language: resolvedLang,
+          history: typeof bridge.getHistory === 'function' ? bridge.getHistory() : [],
+          active_bg_job: (bgJob && bgJob.status === 'running')
+            ? {
+                query: bgJob.query,
+                status: bgJob.status,
+                elapsed_ms: Math.round(performance.now() - bgJob.startedAt),
+              }
+            : null,
+        };
+        const t0 = performance.now();
+        const rCtrl = new AbortController();
+        const rTimer = setTimeout(() => rCtrl.abort(), 3200);
+        const resp = await fetch(bridge.getBackend() + '/voice-route', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(routerPayload),
+          signal: rCtrl.signal,
+        });
+        clearTimeout(rTimer);
         if (myTurn !== turnId || !voiceModeActive) return;
-        // 650ms post-TTS cooldown so room reverberation / speaker tail never triggers a phantom turn
-        duplexCooldownUntil = performance.now() + 650;
-        duplexOnsetAt = 0;
-        duplexBargeAt = 0;
-        setState('idle');
-        if (duplexEnabled && duplexActive) {
-          setCaption(
-            queryLang === 'zh'
-              ? '全双工监听中，随时开口说话…'
-              : 'Duplex live — just speak anytime…',
-            true
-          );
-        }
-      });
+        if (!resp.ok) throw new Error('voice-route HTTP ' + resp.status);
+        route = await resp.json();
+        console.log('[agent-voice] /voice-route OK:', Math.round(performance.now() - t0) + 'ms', route);
+      } catch (err) {
+        console.warn('[agent-voice] /voice-route failed, falling back to direct /chat:', err);
+        if (myTurn !== turnId || !voiceModeActive) return;
+        sendForegroundVoiceQuery(trimmed, resolvedLang, queryLang, null, true);
+        return;
+      }
 
-      bridge.sendVoiceQuery(trimmed, {
-        signal,
-        language: resolvedLang,
-        onTransient: (msg) => {
-          if (myTurn === turnId && state === 'thinking') setCaption(msg, true);
-        },
-        onSources: (sources, meta) => {
-          if (myTurn === turnId) renderSources(sources, meta);
-        },
-        onChunk: (delta) => {
-          if (myTurn === turnId) chunker.feed(delta);
-        },
-        onRollback: () => {
-          if (myTurn === turnId) chunker.reset();
-        },
-        onDone: () => {
-          if (myTurn !== turnId) return;
-          chunker.flush();
-          audioQueue.markStreamFinished();
-        },
-        onError: (_err, info) => {
-          if (myTurn !== turnId) return;
-          stopFiller(0);
-          audioQueue.stop();
-          if (!info || !info.cancelled) {
-            setState('idle');
-            setCaption(queryLang === 'zh' ? '连接中断，点击流体球重试。' : 'Connection lost. Tap the orb to retry.', true);
+      const intent = route && route.intent ? String(route.intent) : 'check_kb';
+      const ack = route && typeof route.ack === 'string' ? route.ack.trim() : '';
+      const searchQuery = (route && typeof route.search_query === 'string' && route.search_query.trim())
+        ? route.search_query.trim()
+        : trimmed;
+
+      // 1. Direct persona / self-intro / high-level resume: ZERO KB, ZERO static filler
+      if (intent === 'persona_only') {
+        sendForegroundVoiceQuery(trimmed, resolvedLang, queryLang, 'persona_only', false);
+        return;
+      }
+
+      // 2. Quick conversational ping / mic check / thanks: speak ack directly (~0.5s total!)
+      if (intent === 'chat') {
+        if (ack) {
+          if (typeof bridge.appendVoiceTurn === 'function') {
+            bridge.appendVoiceTurn(trimmed, ack);
           }
-        },
-      });
+          speakTextImmediate(ack, resolvedLang, myTurn, () => {
+            finishFgAndMaybeDeliverBg(queryLang, myTurn);
+          });
+        } else {
+          sendForegroundVoiceQuery(trimmed, resolvedLang, queryLang, 'persona_only', false);
+        }
+        return;
+      }
+
+      // 3. Interrupt complaining about thinking/wait time while bgJob runs:
+      // keep bgJob alive, NEVER concatenate queries!
+      if (intent === 'interrupt_meta') {
+        if (bgJob && bgJob.status === 'running') {
+          const reply = ack || (queryLang === 'zh' ? '还在帮你查刚才的问题，马上就好。' : 'Still checking that for you — almost ready.');
+          if (typeof bridge.appendVoiceTurn === 'function') {
+            bridge.appendVoiceTurn(trimmed, reply);
+          }
+          speakTextImmediate(reply, resolvedLang, myTurn, () => {
+            finishFgAndMaybeDeliverBg(queryLang, myTurn, { keepThinkingIfBgRunning: true });
+          });
+          return;
+        }
+        sendForegroundVoiceQuery(trimmed, resolvedLang, queryLang, 'persona_only', false);
+        return;
+      }
+
+      // 4. Cancel active background search
+      if (intent === 'cancel_bg') {
+        cancelBgJob();
+        const reply = ack || (queryLang === 'zh' ? '好，那就不查了。' : 'Okay, dropped that lookup.');
+        if (typeof bridge.appendVoiceTurn === 'function') {
+          bridge.appendVoiceTurn(trimmed, reply);
+        }
+        speakTextImmediate(reply, resolvedLang, myTurn, () => {
+          finishFgAndMaybeDeliverBg(queryLang, myTurn);
+        });
+        return;
+      }
+
+      // 5. Genuine continuation/refinement of the active background question
+      if (intent === 'continue_prev' && bgJob && bgJob.status === 'running') {
+        const merged = searchQuery !== trimmed ? searchQuery : mergeUtterances(bgJob.query, trimmed);
+        launchBgJob(merged, merged, resolvedLang, 'hybrid');
+        if (ack) {
+          speakTextImmediate(ack, resolvedLang, myTurn, () => {
+            finishFgAndMaybeDeliverBg(queryLang, myTurn, { keepThinkingIfBgRunning: true });
+          });
+        } else {
+          setState('thinking');
+          setCaption(queryLang === 'zh' ? '已补充条件，继续帮你查…' : 'Got it — updating the lookup…', true);
+        }
+        return;
+      }
+
+      // 6. Unrelated question while bgJob is busy: answer quick question in foreground,
+      // then seamlessly deliver the completed bgJob afterwards!
+      if (intent === 'new_topic_while_busy' && bgJob && bgJob.status === 'running') {
+        if (route && route.search_query && route.search_query.trim()) {
+          // New question itself needs retrieval — replace stale bgJob
+          launchBgJob(route.search_query.trim(), trimmed, resolvedLang, 'hybrid');
+          if (ack) {
+            speakTextImmediate(ack, resolvedLang, myTurn, () => {
+              finishFgAndMaybeDeliverBg(queryLang, myTurn, { keepThinkingIfBgRunning: true });
+            });
+          }
+          return;
+        }
+        bgJob.hadForegroundDetour = true;
+        sendForegroundVoiceQuery(trimmed, resolvedLang, queryLang, 'persona_only', false);
+        return;
+      }
+
+      // 7. check_kb / check_web: launch decoupled non-abortable bgJob + speak contextual ack!
+      const routeHint = intent === 'check_web' ? 'web' : 'hybrid';
+      launchBgJob(searchQuery, trimmed, resolvedLang, routeHint);
+      if (ack) {
+        speakTextImmediate(ack, resolvedLang, myTurn, () => {
+          finishFgAndMaybeDeliverBg(queryLang, myTurn, { keepThinkingIfBgRunning: true });
+        });
+      } else {
+        setState('thinking');
+        setCaption(queryLang === 'zh' ? '正在查资料…' : 'Checking sources…', true);
+      }
     }
 
     // ─── Speech Recognition (STT) ────────────────────────────
@@ -1200,13 +1503,24 @@
       writeStr(36, 'data');
       view.setUint32(40, outLen * 2, true);
 
+      // Anti-aliasing box-average low-pass filter before downsampling to 16kHz
+      // (prevents high-frequency sibilant aliasing like "Simon" -> "蔡孟/塞梦")
       let outPos = 44;
       for (let i = 0; i < outLen; i++) {
-        const srcIdx = i * ratio;
-        const i0 = Math.floor(srcIdx);
-        const i1 = Math.min(totalLen - 1, i0 + 1);
-        const frac = srcIdx - i0;
-        const sample = merged[i0] + (merged[i1] - merged[i0]) * frac;
+        const startF = i * ratio;
+        const endF = Math.min(totalLen, (i + 1) * ratio);
+        const startI = Math.floor(startF);
+        const endI = Math.min(totalLen, Math.ceil(endF));
+        let acc = 0;
+        let weightSum = 0;
+        for (let j = startI; j < endI; j++) {
+          const w = Math.min(endF, j + 1) - Math.max(startF, j);
+          if (w > 0) {
+            acc += merged[j] * w;
+            weightSum += w;
+          }
+        }
+        const sample = weightSum > 0 ? acc / weightSum : merged[Math.min(totalLen - 1, startI)];
         const clamped = Math.max(-1, Math.min(1, sample));
         view.setInt16(outPos, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
         outPos += 2;
@@ -1317,6 +1631,7 @@
       clearPendingGrace();
       pendingUtterance = null;
       activeThinkingUtterance = null;
+      cancelBgJob();
       duplexPreBuffer = [];
       duplexSpeechFrames = [];
       duplexOnsetAt = 0;
@@ -1504,7 +1819,12 @@
                 });
                 duplexBargeAt = 0;
                 clearPendingGrace();
-                if (isThinkingPhase && activeThinkingUtterance) {
+                const hasActiveBgJob = !!(bgJob && bgJob.status === 'running');
+                if (hasActiveBgJob) {
+                  // Decoupled mode: NEVER abort bgJob or blindly concatenate strings!
+                  // Let /voice-route semantically decide interrupt_meta vs continue_prev vs cancel_bg.
+                  console.log('[agent-voice] Foreground barge-in while bgJob runs (preserving bgJob #' + bgJob.id + ')');
+                } else if (isThinkingPhase && activeThinkingUtterance) {
                   pendingUtterance = activeThinkingUtterance;
                   console.log('[agent-voice] Preserving unfinished thought for merge:', pendingUtterance.text);
                 }
