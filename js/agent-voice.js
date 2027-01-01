@@ -364,6 +364,11 @@
     let duplexLastLogAt = 0;
     let duplexStarting = false;
 
+    // Turn-taking: semantic EOT grace window + thinking-phase utterance merging
+    let pendingUtterance = null; // { text, lang }
+    let pendingGraceTimer = null;
+    let activeThinkingUtterance = null; // { text, lang } while waiting for first audio
+
     let recognition = null;
     let interimTranscript = '';
     let finalTranscript = '';
@@ -505,8 +510,11 @@
       fillerTimer = setTimeout(async () => {
         fillerTimer = null;
         if (expectedTurnId !== turnId || state !== 'thinking' || isMuted) return;
+        // Never interrupt the user with a filler if they resumed speaking!
+        if (duplexActive && (duplexCapturing || duplexOnsetAt > 0)) return;
         const buf = await bufPromise;
         if (!buf || expectedTurnId !== turnId || state !== 'thinking' || !audioCtx || !masterGain) return;
+        if (duplexActive && (duplexCapturing || duplexOnsetAt > 0)) return;
         const src = audioCtx.createBufferSource();
         const gain = audioCtx.createGain();
         gain.gain.value = 0.82;
@@ -522,7 +530,7 @@
           }
         };
         try { src.start(0); } catch {}
-      }, 450);
+      }, 1600);
     }
 
     // ─── Speech Text Sanitizer & Sentence Chunker ────────────
@@ -822,7 +830,18 @@
           const result = await next.bufferPromise;
           if (myTurn !== turnId || !result || result.aborted || result.empty) continue;
 
-          // First real audio is ready — fade out any thinking filler!
+          // Pre-Speech Clear Gate: if the user is actively speaking at this exact ms, yield the floor!
+          if (duplexActive && (duplexCapturing || duplexOnsetAt > 0)) {
+            console.log('[agent-voice] Pre-Speech Clear Gate: user is speaking, yielding floor');
+            if (activeThinkingUtterance && !pendingUtterance) {
+              pendingUtterance = activeThinkingUtterance;
+            }
+            interruptTurn();
+            return;
+          }
+
+          // First real audio is ready — fade out any thinking filler & lock in turn!
+          activeThinkingUtterance = null;
           stopFiller(120);
           setState('speaking');
           setCaption(result.text, false);
@@ -921,14 +940,50 @@
     }
 
     // ─── Interrupt (Barge-in) ────────────────────────────────
+    function clearPendingGrace() {
+      if (pendingGraceTimer) {
+        clearTimeout(pendingGraceTimer);
+        pendingGraceTimer = null;
+      }
+    }
+
     function interruptTurn() {
       turnId++;
+      activeThinkingUtterance = null;
       stopFiller(0);
       audioQueue.stop();
       if (turnAbort) {
         turnAbort.abort();
         turnAbort = null;
       }
+    }
+
+    function isLikelyIncompleteUtterance(text) {
+      const s = (text || '').trim();
+      if (!s) return false;
+      // Trailing comma, ellipsis, colon, dash strongly signals mid-sentence pause
+      if (/[，,、；;:\-—…]$/.test(s)) return true;
+      // Strip trailing period that Whisper sometimes inserts on a hesitant pause
+      const bare = s.replace(/[。.]+$/, '').trim();
+      if (!bare) return false;
+      // Chinese incomplete clause endings / fillers
+      if (/(然后|但是|不过|所以|因为|如果|虽然|就是|那个|关于|比如|还有|以及|或者|并且|而且|嗯|呃|我想问|我想知道|请问|的话|的|在|跟|和|对)$/.test(bare)) {
+        return true;
+      }
+      // English / Romance incomplete clause endings / hesitation words
+      if (/\b(and|but|so|because|if|when|where|while|although|about|like|um|uh|er|hmm|well|to|for|with|or|that|which|who|what|how|why|et|mais|donc|parce|y|pero|porque)$/i.test(bare)) {
+        return true;
+      }
+      return false;
+    }
+
+    function mergeUtterances(prevText, nextText) {
+      const a = (prevText || '').trim();
+      const b = (nextText || '').trim();
+      if (!a) return b;
+      if (!b) return a;
+      const needsSpace = /[A-Za-z0-9]$/.test(a) && /^[A-Za-z0-9]/.test(b);
+      return a + (needsSpace ? ' ' : '，') + b;
     }
 
     // ─── Send Voice Query ────────────────────────────────────
@@ -963,6 +1018,7 @@
       if (resolvedLang !== 'auto') lastDetectedLang = resolvedLang;
 
       sourcesEl.innerHTML = '';
+      activeThinkingUtterance = { text: trimmed, lang: resolvedLang };
       setState('thinking');
       setCaption(queryLang === 'zh' ? '正在翻看 Simon 的笔记…' : "Checking Simon's notes…", true);
       scheduleFiller(resolvedLang, myTurn);
@@ -1186,8 +1242,38 @@
         const text = (data && data.text ? String(data.text) : '').trim();
         const sttLang = data && typeof data.language === 'string' ? data.language : null;
         if (text) {
-          setCaption(text, false);
-          submitVoiceQuery(text, sttLang);
+          clearPendingGrace();
+          let combinedText = text;
+          let combinedLang = sttLang;
+          const hadPending = !!pendingUtterance;
+          if (pendingUtterance) {
+            combinedText = mergeUtterances(pendingUtterance.text, text);
+            combinedLang = sttLang || pendingUtterance.lang;
+            console.log('[agent-voice] Merged continuation utterance:', combinedText);
+            pendingUtterance = null;
+          }
+
+          // Semantic End-of-Turn: if user paused mid-sentence in Duplex mode, grant a 1.85s grace window
+          if (keepMicLive && duplexActive && !hadPending && isLikelyIncompleteUtterance(combinedText)) {
+            console.log('[agent-voice] Semantic EOT: likely incomplete, holding for 1.85s grace window:', combinedText);
+            pendingUtterance = { text: combinedText, lang: combinedLang };
+            setState('idle');
+            const isZh = (combinedLang || resolveRecognitionLang()).startsWith('zh');
+            setCaption(combinedText + (isZh ? ' …（继续说，我在听）' : ' … (keep going, listening)'), false);
+            pendingGraceTimer = setTimeout(() => {
+              pendingGraceTimer = null;
+              if (!pendingUtterance || !voiceModeActive || duplexCapturing) return;
+              const toSend = pendingUtterance;
+              pendingUtterance = null;
+              console.log('[agent-voice] Semantic EOT grace window elapsed -> submitting:', toSend.text);
+              setCaption(toSend.text, false);
+              submitVoiceQuery(toSend.text, toSend.lang);
+            }, 1850);
+            return;
+          }
+
+          setCaption(combinedText, false);
+          submitVoiceQuery(combinedText, combinedLang);
         } else {
           console.warn('[agent-voice] /stt returned empty text (maxMicLevel=' + maxLevel.toFixed(4) + ')');
           setState('idle');
@@ -1217,6 +1303,9 @@
       duplexActive = false;
       duplexStarting = false;
       duplexCapturing = false;
+      clearPendingGrace();
+      pendingUtterance = null;
+      activeThinkingUtterance = null;
       duplexPreBuffer = [];
       duplexSpeechFrames = [];
       duplexOnsetAt = 0;
@@ -1352,29 +1441,46 @@
                   startThresh: Number(startThresh.toFixed(4)),
                 });
                 duplexOnsetAt = 0;
+                clearPendingGrace();
                 duplexCapturing = true;
                 duplexCaptureStartedAt = now;
                 duplexLastVoiceAt = now;
                 duplexMaxLevel = voiceLevel;
                 duplexSpeechFrames = duplexPreBuffer.slice();
                 setState('listening');
-                setCaption(resolveRecognitionLang().startsWith('zh') ? '正在听你说…' : 'Listening…', true);
+                setCaption(
+                  pendingUtterance
+                    ? (pendingUtterance.text + ' …')
+                    : (resolveRecognitionLang().startsWith('zh') ? '正在听你说…' : 'Listening…'),
+                  !pendingUtterance
+                );
               }
             } else {
               duplexOnsetAt = 0;
             }
           } else if (state === 'speaking' || state === 'thinking') {
-            // Echo-aware voice barge-in: require clear voice energy above TTS echo for 320ms
-            const bargeThresh = Math.max(0.16, duplexNoiseFloor * 3.6, ttsLevel * 0.58);
+            // During 'thinking' (before AI starts speaking), user resuming speech is likely
+            // continuing their thought — use a responsive 220ms threshold and preserve their first half!
+            const isThinkingPhase = state === 'thinking';
+            const bargeThresh = isThinkingPhase
+              ? Math.max(0.095, duplexNoiseFloor * 2.8)
+              : Math.max(0.16, duplexNoiseFloor * 3.6, ttsLevel * 0.58);
+            const bargeHoldMs = isThinkingPhase ? 220 : 320;
             if (voiceLevel > bargeThresh) {
               if (!duplexBargeAt) duplexBargeAt = now;
-              else if (now - duplexBargeAt >= 320) {
+              else if (now - duplexBargeAt >= bargeHoldMs) {
                 console.log('[agent-voice] VOICE BARGE-IN triggered!', {
+                  phase: state,
                   voiceLevel: Number(voiceLevel.toFixed(4)),
                   ttsLevel: Number(ttsLevel.toFixed(4)),
                   bargeThresh: Number(bargeThresh.toFixed(4)),
                 });
                 duplexBargeAt = 0;
+                clearPendingGrace();
+                if (isThinkingPhase && activeThinkingUtterance) {
+                  pendingUtterance = activeThinkingUtterance;
+                  console.log('[agent-voice] Preserving unfinished thought for merge:', pendingUtterance.text);
+                }
                 interruptTurn();
                 duplexCapturing = true;
                 duplexCaptureStartedAt = now;
@@ -1382,7 +1488,12 @@
                 duplexMaxLevel = voiceLevel;
                 duplexSpeechFrames = duplexPreBuffer.slice();
                 setState('listening');
-                setCaption(resolveRecognitionLang().startsWith('zh') ? '已打断，正在听你说…' : 'Interrupted — listening…', true);
+                setCaption(
+                  pendingUtterance
+                    ? (pendingUtterance.text + ' …')
+                    : (resolveRecognitionLang().startsWith('zh') ? '已打断，正在听你说…' : 'Interrupted — listening…'),
+                  !pendingUtterance
+                );
               }
             } else {
               duplexBargeAt = 0;
@@ -1404,7 +1515,10 @@
               frames: duplexSpeechFrames.length,
             });
           }
-          if (now - duplexLastVoiceAt > 900 || now - duplexCaptureStartedAt > 25000) {
+          // Adaptive silence timeout: snappy 950ms for short queries, 1300ms for longer multi-clause thoughts
+          const speechDurationMs = now - duplexCaptureStartedAt;
+          const silenceTimeoutMs = speechDurationMs > 3200 ? 1300 : 950;
+          if (now - duplexLastVoiceAt > silenceTimeoutMs || speechDurationMs > 25000) {
             commitDuplexUtterance();
           }
         }

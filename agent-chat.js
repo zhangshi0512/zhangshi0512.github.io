@@ -945,8 +945,9 @@
     dotEl.classList.add('thinking');
     setStatus('ANALYZING...', 'active');
 
-    appendMessage('user', escapeHtml(query));
-    history.push({ role: 'user', content: query });
+    const userMsgDiv = appendMessage('user', escapeHtml(query));
+    const userHistoryEntry = { role: 'user', content: query };
+    history.push(userHistoryEntry);
 
     let agentMsgDiv = null;
     let agentText = '';
@@ -1410,6 +1411,13 @@
         console.error('[agent-chat]', err);
       } else {
         setStatus('Ready', '');
+        // Speculative rollback: if cancelled before AI produced any answer (e.g. user resumed
+        // speaking mid-thought and utterances will be merged), remove the partial turn cleanly.
+        if (!agentText.trim()) {
+          if (userMsgDiv && userMsgDiv.parentNode) userMsgDiv.remove();
+          const idx = history.lastIndexOf(userHistoryEntry);
+          if (idx !== -1) history.splice(idx, 1);
+        }
       }
       if (typeof opts.onError === 'function') opts.onError(err, { cancelled: userCancelled });
     } finally {
