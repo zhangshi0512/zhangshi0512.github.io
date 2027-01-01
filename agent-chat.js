@@ -1813,8 +1813,14 @@
         try { data = JSON.parse(dataLines.join('\n')); } catch { return; }
         if (currentEvent === 'chunk' && data && data.content) {
           fullText += data.content;
+          if (typeof opts.onChunk === 'function') {
+            opts.onChunk(data.content, queryLanguage);
+          }
         } else if (currentEvent === 'rollback') {
           fullText = '';
+          if (typeof opts.onRollback === 'function') {
+            opts.onRollback();
+          }
         } else if (currentEvent === 'evidence_selected' && data && Array.isArray(data.sources)) {
           selectedSources = data.sources.filter((s) => s && s.title);
           lowConfidence = data.low_confidence === true;

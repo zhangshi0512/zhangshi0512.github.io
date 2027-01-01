@@ -400,6 +400,61 @@
     let activeFillerSource = null;
     let activeFillerGain = null;
     const fillerBufferCache = new Map();
+    const ttsBufferCache = new Map();
+    const TTS_CACHE_MAX_ITEMS = 40;
+    const TTS_CACHE_MAX_CHARS = 64;
+    let ackPrewarmStarted = false;
+
+    function ttsCacheGet(key) {
+      if (!ttsBufferCache.has(key)) return null;
+      const buf = ttsBufferCache.get(key);
+      // Refresh LRU order
+      ttsBufferCache.delete(key);
+      ttsBufferCache.set(key, buf);
+      return buf;
+    }
+
+    function ttsCacheSet(key, audioBuffer) {
+      if (!key || !audioBuffer) return;
+      if (ttsBufferCache.has(key)) ttsBufferCache.delete(key);
+      ttsBufferCache.set(key, audioBuffer);
+      while (ttsBufferCache.size > TTS_CACHE_MAX_ITEMS) {
+        const oldestKey = ttsBufferCache.keys().next().value;
+        ttsBufferCache.delete(oldestKey);
+      }
+    }
+
+    function prewarmCommonAcks() {
+      if (ackPrewarmStarted || !voiceModeActive) return;
+      ackPrewarmStarted = true;
+      const phrases = [
+        { text: 'Sure, let me look that up for you.', lang: 'en' },
+        { text: 'Sure, let me check the latest on that.', lang: 'en' },
+        { text: '好的，我帮你查一下。', lang: 'zh' },
+      ];
+      setTimeout(async () => {
+        for (const item of phrases) {
+          if (!voiceModeActive) return;
+          const cacheKey = item.lang + '::' + item.text;
+          if (ttsCacheGet(cacheKey)) continue;
+          const ctx = ensureAudioContext();
+          if (!ctx) return;
+          try {
+            const resp = await fetch(bridge.getBackend() + '/tts', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text: item.text, language: item.lang }),
+            });
+            if (!resp.ok || resp.status === 204) continue;
+            const arr = await resp.arrayBuffer();
+            if (!arr || !arr.byteLength) continue;
+            const buf = await ctx.decodeAudioData(arr.slice(0));
+            ttsCacheSet(cacheKey, buf);
+            console.log('[agent-voice] ack prewarmed:', { lang: item.lang, text: item.text, durationSec: Number(buf.duration.toFixed(2)) });
+          } catch {}
+        }
+      }, 900);
+    }
 
     // ─── AudioContext Helpers ────────────────────────────────
     function ensureAudioContext() {
@@ -619,8 +674,9 @@
             continue;
           }
 
-          // Subsequent chunks: wait until we have ~160 chars, then split at the latest sentence end
-          if (buffer.length < 150) return;
+          // Subsequent chunks: group ~95–140 chars so Edge TTS stays snappy (~0.8–1.2s)
+          // while still preserving smooth multi-clause prosody.
+          if (buffer.length < 95) return;
           let splitIdx = -1;
           for (let i = buffer.length - 1; i >= 45; i--) {
             const ch = buffer[i];
@@ -629,8 +685,8 @@
               break;
             }
           }
-          if (splitIdx === -1 && buffer.length >= 240) {
-            for (let i = buffer.length - 1; i >= 120; i--) {
+          if (splitIdx === -1 && buffer.length >= 150) {
+            for (let i = buffer.length - 1; i >= 80; i--) {
               const ch = buffer[i];
               if (/[，；;]/.test(ch) || (ch === ',' && !/\d/.test(buffer[i + 1] || ''))) {
                 splitIdx = i + 1;
@@ -666,7 +722,7 @@
       let currentTurnId = 0;
       let onAllFinished = null;
       let inFlightFetches = 0;
-      const MAX_PREFETCH = 1;
+      const MAX_PREFETCH = 2;
 
       function reset(newTurnId, doneCb) {
         stop();
@@ -741,6 +797,18 @@
           console.warn('[agent-voice] TTS: no AudioContext, using speechSynthesis fallback');
           return { fallback: true, text, lang };
         }
+        const cacheKey = text.length <= TTS_CACHE_MAX_CHARS ? ((lang || 'auto') + '::' + text) : '';
+        if (cacheKey) {
+          const cachedBuf = ttsCacheGet(cacheKey);
+          if (cachedBuf) {
+            console.log('[agent-voice] TTS cache HIT (0ms):', {
+              lang,
+              durationSec: Number(cachedBuf.duration.toFixed(2)),
+              preview: text.slice(0, 30),
+            });
+            return { audioBuffer: cachedBuf, text, lang };
+          }
+        }
         for (let attempt = 1; attempt <= 2; attempt++) {
           const t0 = performance.now();
           const reqController = new AbortController();
@@ -780,6 +848,7 @@
             }
             // Copy ArrayBuffer before decodeAudioData (Safari/Chrome detach buffer on decode)
             const audioBuffer = await ctx.decodeAudioData(arr.slice(0));
+            if (cacheKey) ttsCacheSet(cacheKey, audioBuffer);
             console.log('[agent-voice] TTS OK:', {
               provider,
               ms: dt,
@@ -1181,6 +1250,11 @@
         resultMeta: null,
         resultLang: resolvedLang,
         hadForegroundDetour: false,
+        streamActive: false,
+        streamInterrupted: false,
+        streamTurn: 0,
+        chunker: null,
+        firstChunkMs: null,
       };
       bgJob = job;
       console.log('[agent-voice] Launched decoupled bgJob:', { jobId, routeHint, query: searchQuery });
@@ -1199,19 +1273,95 @@
           if (!bgJob || bgJob.id !== jobId) return;
           job.resultSources = sources;
           job.resultMeta = meta;
+          if (job.streamActive && job.streamTurn === turnId && sources && sources.length) {
+            sourcesEl.innerHTML = '';
+            renderSources(sources, meta);
+          }
+        },
+        onChunk: (delta, chunkLang) => {
+          if (!bgJob || bgJob.id !== jobId || job.status === 'cancelled' || !delta) return;
+          if (job.firstChunkMs === null) {
+            job.firstChunkMs = Math.round(performance.now() - job.startedAt);
+            console.log('[agent-voice] bgJob first SSE chunk:', { jobId, firstChunkMs: job.firstChunkMs });
+          }
+          job.resultText += delta;
+          if (chunkLang) job.resultLang = chunkLang;
+          if (!voiceModeActive) return;
+
+          if (job.streamActive) {
+            if (job.streamTurn === turnId && job.chunker) {
+              job.chunker.feed(delta);
+            } else {
+              // Foreground barged in mid-stream: buffer remaining text without hijacking speaker
+              job.streamActive = false;
+              job.streamInterrupted = true;
+            }
+            return;
+          }
+
+          if (!job.streamInterrupted && !job.hadForegroundDetour && !isFgBusy()) {
+            // Foreground is free! Cancel delayed ack and start streaming TTS immediately.
+            clearBgAckTimer();
+            interruptTurn();
+            const myTurn = turnId;
+            const jobLang = job.resultLang || job.lang || resolvedLang;
+            job.streamTurn = myTurn;
+            job.streamActive = true;
+            turnAbort = new AbortController();
+            const streamSignal = turnAbort.signal;
+            sourcesEl.innerHTML = '';
+            if (job.resultSources && job.resultSources.length) {
+              renderSources(job.resultSources, job.resultMeta);
+            }
+            job.chunker = createSentenceChunker((sentence) => {
+              if (job.streamTurn !== turnId) return;
+              audioQueue.enqueue(sentence, jobLang, streamSignal);
+            });
+            audioQueue.reset(myTurn, () => {
+              if (job.streamTurn !== turnId) return;
+              if (bgJob && bgJob.id === jobId) bgJob = null;
+              finishFgAndMaybeDeliverBg(jobLang, myTurn);
+            });
+            console.log('[agent-voice] bgJob streaming TTS live:', { jobId, firstChunkMs: job.firstChunkMs });
+            job.chunker.feed(job.resultText);
+          }
+        },
+        onRollback: () => {
+          if (!bgJob || bgJob.id !== jobId) return;
+          job.resultText = '';
+          if (job.streamActive && job.streamTurn === turnId && job.chunker) {
+            job.chunker.reset();
+          }
         },
         onComplete: (fullText, meta) => {
           if (!bgJob || bgJob.id !== jobId || job.status === 'cancelled') return;
           clearBgAckTimer();
-          job.resultText = fullText || '';
-          job.resultLang = (meta && meta.language) || resolvedLang;
-          job.status = 'ready';
+          job.resultText = fullText || job.resultText || '';
+          job.resultLang = (meta && meta.language) || job.resultLang || resolvedLang;
+          if (job.resultText.trim()) {
+            lastAnswer = {
+              text: job.resultText.trim(),
+              lang: job.resultLang,
+              sources: job.resultSources || [],
+              meta: job.resultMeta || null,
+            };
+          }
           console.log('[agent-voice] bgJob ready:', {
             jobId,
+            firstChunkMs: job.firstChunkMs,
             elapsedMs: Math.round(performance.now() - job.startedAt),
             chars: job.resultText.length,
+            streamedLive: !!(job.streamActive && job.streamTurn === turnId),
             fgState: state,
           });
+          if (job.streamActive && job.streamTurn === turnId && job.chunker) {
+            job.status = 'delivering';
+            job.chunker.flush();
+            audioQueue.markStreamFinished();
+            return;
+          }
+          job.streamActive = false;
+          job.status = 'ready';
           if (!isFgBusy()) {
             maybeDeliverBgResult();
           }
@@ -1221,8 +1371,12 @@
           if (info && info.cancelled) return;
           clearBgAckTimer();
           console.error('[agent-voice] bgJob error:', err);
+          const wasLive = job.streamActive && job.streamTurn === turnId;
           bgJob = null;
-          if (!isFgBusy()) {
+          if (wasLive) {
+            audioQueue.stop();
+          }
+          if (!isFgBusy() || wasLive) {
             setState('idle');
             const isZh = resolvedLang === 'zh';
             setCaption(isZh ? '后台检索失败，请重试。' : 'Background lookup failed — please retry.', true);
@@ -2046,9 +2200,9 @@
               frames: duplexSpeechFrames.length,
             });
           }
-          // Adaptive silence timeout: snappy 950ms for short queries, 1300ms for longer multi-clause thoughts
+          // Adaptive silence timeout: snappy 750ms for short queries, 950ms for longer multi-clause thoughts
           const speechDurationMs = now - duplexCaptureStartedAt;
-          const silenceTimeoutMs = speechDurationMs > 3200 ? 1300 : 950;
+          const silenceTimeoutMs = speechDurationMs > 3200 ? 950 : 750;
           if (now - duplexLastVoiceAt > silenceTimeoutMs || speechDurationMs > 25000) {
             commitDuplexUtterance();
           }
@@ -2570,8 +2724,10 @@
       if (!orbRaf) orbRaf = requestAnimationFrame(drawOrb);
       if (duplexEnabled) {
         startDuplexSession();
+        prewarmCommonAcks();
       } else if (autoStart && hasAnySpeechInput()) {
         startListening();
+        prewarmCommonAcks();
       } else {
         setState('idle');
       }
