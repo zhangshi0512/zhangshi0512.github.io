@@ -45,13 +45,32 @@ jobs:
         run: python scripts/validate-agent-readiness.py
 
       - name: Commit and push changes
+        id: commit
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add _posts/ .x-sync/ assets/x-articles/ posts.json sitemap.xml
           if git diff --staged --quiet; then
             echo "No changes to commit."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             git commit -m "Sync X Articles from @Simonsterrific"
             git push
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Notify shizhang-agent of new X articles
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          TOKEN: ${{ secrets.AGENT_REPO_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "AGENT_REPO_TOKEN is not configured; backend daily sync will pick up new posts."
+            exit 0
+          fi
+          curl --fail --silent --show-error -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/zhangshi0512/shizhang-agent/dispatches \
+            -d '{"event_type":"frontend-updated","client_payload":{"source":"sync-x-articles"}}'
