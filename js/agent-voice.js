@@ -272,7 +272,7 @@
         <div class="ac-voice-pill"><span class="ac-voice-pill-dot"></span><span id="ac-voice-state-label">READY</span></div>
         <div class="ac-voice-toggles">
           <button class="ac-voice-chip" id="ac-voice-lang" type="button" title="Speech recognition language">AUTO</button>
-          <button class="ac-voice-chip" id="ac-voice-handsfree" type="button" title="Auto-listen after Simon finishes speaking">AUTO-LOOP</button>
+          <button class="ac-voice-chip active" id="ac-voice-handsfree" type="button" title="Full-duplex mode: keep mic live and speak anytime to interrupt">DUPLEX</button>
         </div>
       </div>
       <div class="ac-voice-orb-wrap" id="ac-voice-orb-wrap" role="button" tabindex="0" aria-label="Tap to speak or interrupt">
@@ -335,9 +335,9 @@
 
     let voiceModeActive = false;
     let state = 'idle'; // 'idle' | 'listening' | 'thinking' | 'speaking'
-    let langPref = 'auto'; // 'auto' | 'zh' | 'en'
+    let langPref = 'auto'; // 'auto' | 'zh' | 'en' | 'ja' | 'ko' | 'es' | 'fr'
     let lastDetectedLang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
-    let handsFree = false;
+    let duplexEnabled = true;
     let isMuted = false;
 
     let audioCtx = null;
@@ -346,6 +346,23 @@
     let micStream = null;
     let micAnalyser = null;
     let micSource = null;
+
+    // Full-duplex continuous PCM capture + voice barge-in state
+    let duplexActive = false;
+    let duplexProcessor = null;
+    let duplexSilentGain = null;
+    let duplexRaf = 0;
+    let duplexPreBuffer = [];
+    let duplexSpeechFrames = [];
+    let duplexCapturing = false;
+    let duplexCaptureStartedAt = 0;
+    let duplexLastVoiceAt = 0;
+    let duplexOnsetAt = 0;
+    let duplexBargeAt = 0;
+    let duplexNoiseFloor = 0.03;
+    let duplexMaxLevel = 0;
+    let duplexLastLogAt = 0;
+    let duplexStarting = false;
 
     let recognition = null;
     let interimTranscript = '';
@@ -868,10 +885,12 @@
         speaking: 'SPEAKING',
       };
       const hints = {
-        idle: hasAnySpeechInput() ? 'TAP TO SPEAK' : 'TYPE BELOW',
+        idle: duplexEnabled && duplexActive
+          ? 'DUPLEX LIVE · JUST SPEAK'
+          : (hasAnySpeechInput() ? 'TAP TO SPEAK' : 'TYPE BELOW'),
         listening: 'TAP TO SEND',
-        thinking: 'TAP TO INTERRUPT',
-        speaking: 'TAP TO INTERRUPT',
+        thinking: duplexEnabled && duplexActive ? 'SPEAK OR TAP TO INTERRUPT' : 'TAP TO INTERRUPT',
+        speaking: duplexEnabled && duplexActive ? 'SPEAK OR TAP TO INTERRUPT' : 'TAP TO INTERRUPT',
       };
       stateLabelEl.textContent = labels[next] || 'READY';
       orbHintEl.textContent = hints[next] || '';
@@ -956,12 +975,13 @@
       audioQueue.reset(myTurn, () => {
         if (myTurn !== turnId || !voiceModeActive) return;
         setState('idle');
-        if (handsFree && hasAnySpeechInput()) {
-          setTimeout(() => {
-            if (myTurn === turnId && voiceModeActive && state === 'idle') {
-              startListening();
-            }
-          }, 450);
+        if (duplexEnabled && duplexActive) {
+          setCaption(
+            queryLang === 'zh'
+              ? '全双工监听中，随时开口说话…'
+              : 'Duplex live — just speak anytime…',
+            true
+          );
         }
       });
 
@@ -1062,8 +1082,343 @@
      * - For Web Speech API: calls `rec.stop()` WITHOUT detaching `onresult`/`onend`,
      *   so pending speech flushes instead of being discarded!
      */
+    // ─── Full-Duplex Continuous Mic + 16kHz WAV + Voice Barge-in ─
+    function sampleVoiceBandLevel(analyser) {
+      if (!analyser || !audioCtx) return 0;
+      const arr = new Uint8Array(analyser.frequencyBinCount);
+      analyser.getByteFrequencyData(arr);
+      // Human speech formant band (~350Hz - 3400Hz) rejects low fan rumble & high hiss
+      const binHz = audioCtx.sampleRate / analyser.fftSize;
+      const startBin = Math.max(1, Math.floor(300 / binHz));
+      const endBin = Math.min(arr.length - 1, Math.ceil(3400 / binHz));
+      let sum = 0;
+      let count = 0;
+      for (let i = startBin; i <= endBin; i++) {
+        sum += arr[i];
+        count++;
+      }
+      return count ? sum / (count * 255) : 0;
+    }
+
+    function encodeWav16k(floatChunks, inputRate) {
+      let totalLen = 0;
+      for (let i = 0; i < floatChunks.length; i++) totalLen += floatChunks[i].length;
+      const merged = new Float32Array(totalLen);
+      let offset = 0;
+      for (let i = 0; i < floatChunks.length; i++) {
+        merged.set(floatChunks[i], offset);
+        offset += floatChunks[i].length;
+      }
+
+      const targetRate = 16000;
+      const ratio = inputRate / targetRate;
+      const outLen = Math.max(1, Math.floor(totalLen / ratio));
+      const buffer = new ArrayBuffer(44 + outLen * 2);
+      const view = new DataView(buffer);
+
+      function writeStr(pos, s) {
+        for (let i = 0; i < s.length; i++) view.setUint8(pos + i, s.charCodeAt(i));
+      }
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + outLen * 2, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true); // PCM
+      view.setUint16(22, 1, true); // mono
+      view.setUint32(24, targetRate, true);
+      view.setUint32(28, targetRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, outLen * 2, true);
+
+      let outPos = 44;
+      for (let i = 0; i < outLen; i++) {
+        const srcIdx = i * ratio;
+        const i0 = Math.floor(srcIdx);
+        const i1 = Math.min(totalLen - 1, i0 + 1);
+        const frac = srcIdx - i0;
+        const sample = merged[i0] + (merged[i1] - merged[i0]) * frac;
+        const clamped = Math.max(-1, Math.min(1, sample));
+        view.setInt16(outPos, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+        outPos += 2;
+      }
+      return new Blob([buffer], { type: 'audio/wav' });
+    }
+
+    async function sendAudioBlobToSTT(blob, maxLevel, keepMicLive) {
+      if (!voiceModeActive) return;
+      if (blob.size < 1600) {
+        console.warn('[agent-voice] audio clip too small (' + blob.size + ' bytes), skipping /stt');
+        setState('idle');
+        if (!keepMicLive) {
+          setCaption(resolveRecognitionLang().startsWith('zh') ? '录音太短，请点击后说话。' : 'Recording too short — tap and speak.', true);
+        }
+        return;
+      }
+
+      const myTurn = turnId;
+      setState('thinking');
+      setCaption(resolveRecognitionLang().startsWith('zh') ? '正在识别语音…' : 'Transcribing…', true);
+      try {
+        const langParam = langPref !== 'auto' ? '?language=' + encodeURIComponent(langPref) : '';
+        const sttUrl = bridge.getBackend() + '/stt' + langParam;
+        const t0 = performance.now();
+        console.log('[agent-voice] POST', sttUrl, 'bytes=' + blob.size, 'type=' + blob.type);
+        const resp = await fetch(sttUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': blob.type || 'audio/wav' },
+          body: blob,
+        });
+        const dt = Math.round(performance.now() - t0);
+        if (myTurn !== turnId || !voiceModeActive) {
+          console.log('[agent-voice] /stt response ignored (turn superseded or voice mode closed)');
+          return;
+        }
+        if (!resp.ok) {
+          const errText = await resp.text().catch(() => '');
+          console.error('[agent-voice] /stt failed:', resp.status, 'ms=' + dt, errText);
+          throw new Error('STT HTTP ' + resp.status);
+        }
+        const data = await resp.json();
+        console.log('[agent-voice] /stt OK:', 'ms=' + dt, data);
+        const text = (data && data.text ? String(data.text) : '').trim();
+        const sttLang = data && typeof data.language === 'string' ? data.language : null;
+        if (text) {
+          setCaption(text, false);
+          submitVoiceQuery(text, sttLang);
+        } else {
+          console.warn('[agent-voice] /stt returned empty text (maxMicLevel=' + maxLevel.toFixed(4) + ')');
+          setState('idle');
+          const silentMic = maxLevel < 0.002;
+          const trackLabel = (micStream && micStream.getAudioTracks()[0] && micStream.getAudioTracks()[0].label) || '';
+          setCaption(
+            silentMic
+              ? (resolveRecognitionLang().startsWith('zh')
+                  ? '未检测到麦克风声音（音量 0' + (trackLabel ? ' · ' + trackLabel : '') + '），请检查浏览器麦克风设备。'
+                  : 'No microphone signal detected (level 0). Check your browser mic device.')
+              : (keepMicLive
+                  ? (resolveRecognitionLang().startsWith('zh') ? '全双工监听中，随时开口说话…' : 'Duplex live — just speak anytime…')
+                  : (resolveRecognitionLang().startsWith('zh') ? '没听清楚，点击再试一次。' : "Didn't catch that — tap to retry.")),
+            true
+          );
+        }
+      } catch (err) {
+        console.error('[agent-voice] /stt exception:', err);
+        if (myTurn !== turnId || !voiceModeActive) return;
+        fallbackForm.classList.add('visible');
+        setState('idle');
+        setCaption('Voice transcription failed — tap to retry or type below.', true);
+      }
+    }
+
+    function stopDuplexSession() {
+      duplexActive = false;
+      duplexStarting = false;
+      duplexCapturing = false;
+      duplexPreBuffer = [];
+      duplexSpeechFrames = [];
+      duplexOnsetAt = 0;
+      duplexBargeAt = 0;
+      if (duplexRaf) {
+        cancelAnimationFrame(duplexRaf);
+        duplexRaf = 0;
+      }
+      if (duplexProcessor) {
+        try { duplexProcessor.onaudioprocess = null; duplexProcessor.disconnect(); } catch {}
+        duplexProcessor = null;
+      }
+      if (duplexSilentGain) {
+        try { duplexSilentGain.disconnect(); } catch {}
+        duplexSilentGain = null;
+      }
+      releaseMicStream();
+    }
+
+    function commitDuplexUtterance() {
+      if (!duplexCapturing) return;
+      duplexCapturing = false;
+      const frames = duplexSpeechFrames.slice();
+      duplexSpeechFrames = [];
+      const peak = duplexMaxLevel;
+      const elapsedMs = Math.round(performance.now() - duplexCaptureStartedAt);
+      const sampleRate = (audioCtx && audioCtx.sampleRate) || 48000;
+      const wavBlob = encodeWav16k(frames, sampleRate);
+      console.log('[agent-voice] Duplex utterance committed:', {
+        elapsedMs,
+        frameCount: frames.length,
+        wavBytes: wavBlob.size,
+        maxLevel: Number(peak.toFixed(4)),
+      });
+      sendAudioBlobToSTT(wavBlob, peak, true);
+    }
+
+    async function startDuplexSession() {
+      if (duplexActive || duplexStarting) return;
+      duplexStarting = true;
+      stopListening();
+      if (!bridge.getHealth() && typeof bridge.ensureHealth === 'function') {
+        await Promise.race([
+          bridge.ensureHealth(),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      }
+      if (!canUseBackendSTT()) {
+        duplexStarting = false;
+        console.warn('[agent-voice] Backend STT unavailable, falling back to browser SpeechRecognition');
+        startBrowserSpeechRecognition();
+        return;
+      }
+      try {
+        await ensureMicAnalyser();
+        if (!micStream || !micSource || !audioCtx) throw new Error('Mic stream unavailable');
+      } catch (err) {
+        duplexStarting = false;
+        console.error('[agent-voice] Duplex mic init failed:', err);
+        fallbackForm.classList.add('visible');
+        setState('idle');
+        setCaption('Microphone permission denied — you can still type below.', true);
+        return;
+      }
+      duplexStarting = false;
+      if (!voiceModeActive || !duplexEnabled) {
+        releaseMicStream();
+        return;
+      }
+
+      const bufSize = 2048;
+      const preFramesCap = Math.max(6, Math.ceil((0.5 * audioCtx.sampleRate) / bufSize));
+      duplexPreBuffer = [];
+      duplexSpeechFrames = [];
+      duplexCapturing = false;
+      duplexNoiseFloor = 0.03;
+      duplexOnsetAt = 0;
+      duplexBargeAt = 0;
+      duplexLastLogAt = 0;
+
+      // Capture raw mono PCM continuously with 500ms pre-speech ring buffer (zero clipped syllables on barge-in)
+      duplexProcessor = audioCtx.createScriptProcessor(bufSize, 1, 1);
+      duplexSilentGain = audioCtx.createGain();
+      duplexSilentGain.gain.value = 0;
+      duplexProcessor.onaudioprocess = (ev) => {
+        if (!duplexActive) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        const copy = new Float32Array(input.length);
+        copy.set(input);
+        duplexPreBuffer.push(copy);
+        if (duplexPreBuffer.length > preFramesCap) duplexPreBuffer.shift();
+        if (duplexCapturing) {
+          duplexSpeechFrames.push(copy);
+        }
+      };
+      micSource.connect(duplexProcessor);
+      duplexProcessor.connect(duplexSilentGain);
+      duplexSilentGain.connect(audioCtx.destination);
+
+      duplexActive = true;
+      setState('idle');
+      setCaption(
+        resolveRecognitionLang().startsWith('zh')
+          ? '全双工已开启 — 随时开口说话或打断（建议戴耳机）'
+          : 'Full-duplex live — speak anytime to talk or interrupt (headphones recommended)',
+        true
+      );
+      console.log('[agent-voice] Full-Duplex session started, sampleRate=' + audioCtx.sampleRate + ', preBufferFrames=' + preFramesCap);
+
+      function duplexLoop() {
+        if (!duplexActive || !voiceModeActive) {
+          duplexRaf = 0;
+          return;
+        }
+        duplexRaf = requestAnimationFrame(duplexLoop);
+        const now = performance.now();
+        const voiceLevel = sampleVoiceBandLevel(micAnalyser);
+        const ttsLevel = state === 'speaking' ? sampleAnalyserLevel(ttsAnalyser) : 0;
+
+        if (!duplexCapturing) {
+          if (state === 'idle') {
+            // Adapt ambient noise floor slowly when idle
+            if (voiceLevel < duplexNoiseFloor * 2.2) {
+              duplexNoiseFloor = Math.max(0.012, Math.min(0.08, duplexNoiseFloor * 0.97 + voiceLevel * 0.03));
+            }
+            const startThresh = Math.max(0.08, duplexNoiseFloor * 2.6);
+            if (voiceLevel > startThresh) {
+              if (!duplexOnsetAt) duplexOnsetAt = now;
+              else if (now - duplexOnsetAt >= 160) {
+                console.log('[agent-voice] Duplex speech onset:', {
+                  voiceLevel: Number(voiceLevel.toFixed(4)),
+                  noiseFloor: Number(duplexNoiseFloor.toFixed(4)),
+                  startThresh: Number(startThresh.toFixed(4)),
+                });
+                duplexOnsetAt = 0;
+                duplexCapturing = true;
+                duplexCaptureStartedAt = now;
+                duplexLastVoiceAt = now;
+                duplexMaxLevel = voiceLevel;
+                duplexSpeechFrames = duplexPreBuffer.slice();
+                setState('listening');
+                setCaption(resolveRecognitionLang().startsWith('zh') ? '正在听你说…' : 'Listening…', true);
+              }
+            } else {
+              duplexOnsetAt = 0;
+            }
+          } else if (state === 'speaking' || state === 'thinking') {
+            // Echo-aware voice barge-in: require clear voice energy above TTS echo for 320ms
+            const bargeThresh = Math.max(0.16, duplexNoiseFloor * 3.6, ttsLevel * 0.58);
+            if (voiceLevel > bargeThresh) {
+              if (!duplexBargeAt) duplexBargeAt = now;
+              else if (now - duplexBargeAt >= 320) {
+                console.log('[agent-voice] VOICE BARGE-IN triggered!', {
+                  voiceLevel: Number(voiceLevel.toFixed(4)),
+                  ttsLevel: Number(ttsLevel.toFixed(4)),
+                  bargeThresh: Number(bargeThresh.toFixed(4)),
+                });
+                duplexBargeAt = 0;
+                interruptTurn();
+                duplexCapturing = true;
+                duplexCaptureStartedAt = now;
+                duplexLastVoiceAt = now;
+                duplexMaxLevel = voiceLevel;
+                duplexSpeechFrames = duplexPreBuffer.slice();
+                setState('listening');
+                setCaption(resolveRecognitionLang().startsWith('zh') ? '已打断，正在听你说…' : 'Interrupted — listening…', true);
+              }
+            } else {
+              duplexBargeAt = 0;
+            }
+          }
+        } else {
+          // Currently capturing user speech
+          if (voiceLevel > duplexMaxLevel) duplexMaxLevel = voiceLevel;
+          const stopThresh = Math.max(0.055, duplexNoiseFloor * 1.75);
+          if (voiceLevel > stopThresh) {
+            duplexLastVoiceAt = now;
+          }
+          if (now - duplexLastLogAt > 1000) {
+            duplexLastLogAt = now;
+            console.log('[agent-voice] duplex capturing...', {
+              elapsedMs: Math.round(now - duplexCaptureStartedAt),
+              voiceLevel: Number(voiceLevel.toFixed(4)),
+              maxLevel: Number(duplexMaxLevel.toFixed(4)),
+              frames: duplexSpeechFrames.length,
+            });
+          }
+          if (now - duplexLastVoiceAt > 900 || now - duplexCaptureStartedAt > 25000) {
+            commitDuplexUtterance();
+          }
+        }
+      }
+      duplexRaf = requestAnimationFrame(duplexLoop);
+    }
+
     function finishListening() {
       if (state !== 'listening') return;
+
+      if (duplexActive && duplexCapturing) {
+        commitDuplexUtterance();
+        return;
+      }
 
       if (mediaRecorder && mediaRecorder.state === 'recording') {
         console.log('[agent-voice] finishListening: stopping MediaRecorder, chunks=' + recordedChunks.length);
@@ -1568,7 +1923,9 @@
       voiceToggleBtn.textContent = 'Text';
       if (!hasAnySpeechInput()) fallbackForm.classList.add('visible');
       if (!orbRaf) orbRaf = requestAnimationFrame(drawOrb);
-      if (autoStart && hasAnySpeechInput()) {
+      if (duplexEnabled) {
+        startDuplexSession();
+      } else if (autoStart && hasAnySpeechInput()) {
         startListening();
       } else {
         setState('idle');
@@ -1578,6 +1935,7 @@
     function exitVoiceMode() {
       if (!voiceModeActive) return;
       voiceModeActive = false;
+      stopDuplexSession();
       stopListening();
       interruptTurn();
       releaseMicStream();
@@ -1592,8 +1950,42 @@
     }
 
     function handlePrimaryAction() {
-      console.log('[agent-voice] handlePrimaryAction, state=' + state + ', isStartingRecorder=' + isStartingRecorder);
+      console.log('[agent-voice] handlePrimaryAction, state=' + state + ', duplexEnabled=' + duplexEnabled + ', duplexActive=' + duplexActive);
       ensureAudioContext();
+      if (duplexEnabled) {
+        if (!duplexActive) {
+          startDuplexSession();
+          return;
+        }
+        if (state === 'idle') {
+          // Force-start capturing immediately on manual tap
+          duplexCapturing = true;
+          duplexCaptureStartedAt = performance.now();
+          duplexLastVoiceAt = performance.now();
+          duplexMaxLevel = 0;
+          duplexSpeechFrames = duplexPreBuffer.slice();
+          setState('listening');
+          setCaption(resolveRecognitionLang().startsWith('zh') ? '正在听你说…' : 'Listening…', true);
+          return;
+        }
+        if (state === 'listening') {
+          commitDuplexUtterance();
+          return;
+        }
+        if (state === 'thinking' || state === 'speaking') {
+          console.log('[agent-voice] manual barge-in interrupt (duplex)');
+          interruptTurn();
+          duplexCapturing = true;
+          duplexCaptureStartedAt = performance.now();
+          duplexLastVoiceAt = performance.now();
+          duplexMaxLevel = 0;
+          duplexSpeechFrames = duplexPreBuffer.slice();
+          setState('listening');
+          setCaption(resolveRecognitionLang().startsWith('zh') ? '已打断，正在听你说…' : 'Interrupted — listening…', true);
+          return;
+        }
+      }
+
       if (state === 'idle') {
         startListening();
       } else if (state === 'listening') {
@@ -1637,8 +2029,20 @@
     });
 
     handsfreeBtn.addEventListener('click', () => {
-      handsFree = !handsFree;
-      handsfreeBtn.classList.toggle('active', handsFree);
+      duplexEnabled = !duplexEnabled;
+      handsfreeBtn.classList.toggle('active', duplexEnabled);
+      if (duplexEnabled) {
+        if (voiceModeActive && !duplexActive) startDuplexSession();
+      } else {
+        stopDuplexSession();
+        if (state === 'listening') setState('idle');
+        setCaption(
+          resolveRecognitionLang().startsWith('zh')
+            ? '已切回点按说话模式，点击流体球开始。'
+            : 'Tap-to-Speak mode — tap the orb to talk.',
+          true
+        );
+      }
     });
 
     muteBtn.addEventListener('click', () => {
