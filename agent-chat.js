@@ -16,7 +16,7 @@
   const _localBackend = _isLocalDev ? new URLSearchParams(location.search).get('backend') : null;
   const BACKEND = _localBackend || window.AGENT_CHAT_BACKEND ||
     'https://simonsterrific-shizhang-agent.hf.space';
-  const MAX_HISTORY = 12;
+  const MAX_HISTORY = 20;
   // Small animation batches prevent visual playback from lagging far behind SSE.
   const STREAM_FLUSH_MS = 32;
   const STREAM_CHARS_PER_TICK = 96;

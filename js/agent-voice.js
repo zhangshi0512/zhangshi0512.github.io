@@ -373,6 +373,7 @@
     let isTranscribingSTT = false; // true while /stt is in flight (don't silently drop speech!)
     let bgJob = null; // { id, query, displayQuery, lang, startedAt, status, abort, resultText, resultSources, resultMeta, resultLang, hadForegroundDetour }
     let bgJobSeq = 0;
+    let bgAckTimer = null; // delay ack by ~1.2s so fast lookups speak the real answer directly!
 
     let recognition = null;
     let interimTranscript = '';
@@ -956,7 +957,31 @@
       }
     }
 
+    function clearBgAckTimer() {
+      if (bgAckTimer) {
+        clearTimeout(bgAckTimer);
+        bgAckTimer = null;
+      }
+    }
+
+    function scheduleBgAck(ack, lang, expectedJobId, myTurn) {
+      clearBgAckTimer();
+      const cleanAck = (ack || '').trim();
+      if (!cleanAck) return;
+      bgAckTimer = setTimeout(() => {
+        bgAckTimer = null;
+        if (!voiceModeActive || myTurn !== turnId) return;
+        if (!bgJob || bgJob.id !== expectedJobId || bgJob.status !== 'running') return;
+        if (isFgBusy()) return;
+        console.log('[agent-voice] bgJob taking >1.2s -> speaking delayed contextual ack:', cleanAck);
+        speakTextImmediate(cleanAck, lang, myTurn, () => {
+          finishFgAndMaybeDeliverBg(lang, myTurn, { keepThinkingIfBgRunning: true });
+        });
+      }, 1200);
+    }
+
     function cancelBgJob() {
+      clearBgAckTimer();
       if (!bgJob) return;
       bgJob.status = 'cancelled';
       if (bgJob.abort) {
@@ -969,6 +994,7 @@
       turnId++;
       activeThinkingUtterance = null;
       fgHasSpoken = false;
+      clearBgAckTimer();
       stopFiller(0);
       audioQueue.stop();
       if (turnAbort) {
@@ -1027,15 +1053,16 @@
       audioQueue.markStreamFinished();
     }
 
-    function maybeDeliverBgResult() {
-      if (!bgJob || bgJob.status !== 'ready' || !voiceModeActive) return;
-      if (isFgBusy()) return;
+    function maybeDeliverBgResult(force) {
+      if (!bgJob || bgJob.status !== 'ready' || !voiceModeActive) return false;
+      if (!force && isFgBusy()) return false;
+      clearBgAckTimer();
       const job = bgJob;
       bgJob = null;
       const text = (job.resultText || '').trim();
       if (!text) {
         setState('idle');
-        return;
+        return false;
       }
       interruptTurn();
       const myTurn = turnId;
@@ -1056,6 +1083,7 @@
       speakTextImmediate(spokenText, resolvedLang, myTurn, () => {
         finishFgAndMaybeDeliverBg(resolvedLang, myTurn);
       });
+      return true;
     }
 
     function launchBgJob(searchQuery, displayQuery, resolvedLang, routeHint) {
@@ -1096,6 +1124,7 @@
         },
         onComplete: (fullText, meta) => {
           if (!bgJob || bgJob.id !== jobId || job.status === 'cancelled') return;
+          clearBgAckTimer();
           job.resultText = fullText || '';
           job.resultLang = (meta && meta.language) || resolvedLang;
           job.status = 'ready';
@@ -1112,6 +1141,7 @@
         onError: (err, info) => {
           if (!bgJob || bgJob.id !== jobId) return;
           if (info && info.cancelled) return;
+          clearBgAckTimer();
           console.error('[agent-voice] bgJob error:', err);
           bgJob = null;
           if (!isFgBusy()) {
@@ -1256,7 +1286,7 @@
           query: trimmed,
           language: resolvedLang,
           history: typeof bridge.getHistory === 'function' ? bridge.getHistory() : [],
-          active_bg_job: (bgJob && bgJob.status === 'running')
+          active_bg_job: (bgJob && (bgJob.status === 'running' || bgJob.status === 'ready'))
             ? {
                 query: bgJob.query,
                 status: bgJob.status,
@@ -1312,9 +1342,19 @@
         return;
       }
 
+      // 2.5. Background answer is ALREADY ready and user asked for progress/results -> speak immediately!
+      if (intent === 'deliver_bg' && bgJob && bgJob.status === 'ready') {
+        maybeDeliverBgResult(true);
+        return;
+      }
+
       // 3. Interrupt complaining about thinking/wait time while bgJob runs:
-      // keep bgJob alive, NEVER concatenate queries!
+      // keep bgJob alive, NEVER concatenate queries! (If bgJob finished meanwhile, deliver it!)
       if (intent === 'interrupt_meta') {
+        if (bgJob && bgJob.status === 'ready') {
+          maybeDeliverBgResult(true);
+          return;
+        }
         if (bgJob && bgJob.status === 'running') {
           const reply = ack || (queryLang === 'zh' ? '还在帮你查刚才的问题，马上就好。' : 'Still checking that for you — almost ready.');
           if (typeof bridge.appendVoiceTurn === 'function') {
@@ -1375,16 +1415,14 @@
         return;
       }
 
-      // 7. check_kb / check_web: launch decoupled non-abortable bgJob + speak contextual ack!
+      // 7. check_kb / check_web: launch decoupled non-abortable bgJob!
+      // Delay ack by ~1.2s so fast lookups speak the real answer directly without getting blocked.
       const routeHint = intent === 'check_web' ? 'web' : 'hybrid';
-      launchBgJob(searchQuery, trimmed, resolvedLang, routeHint);
-      if (ack) {
-        speakTextImmediate(ack, resolvedLang, myTurn, () => {
-          finishFgAndMaybeDeliverBg(queryLang, myTurn, { keepThinkingIfBgRunning: true });
-        });
-      } else {
-        setState('thinking');
-        setCaption(queryLang === 'zh' ? '正在查资料…' : 'Checking sources…', true);
+      const newJob = launchBgJob(searchQuery, trimmed, resolvedLang, routeHint);
+      setState('thinking');
+      setCaption(queryLang === 'zh' ? '正在查资料…' : 'Checking sources…', true);
+      if (ack && newJob) {
+        scheduleBgAck(ack, resolvedLang, newJob.id, myTurn);
       }
     }
 
@@ -1569,6 +1607,8 @@
           throw new Error('STT HTTP ' + resp.status);
         }
         const data = await resp.json();
+        // Reset STT flag BEFORE submitVoiceQuery() calls interruptTurn() (which increments turnId)!
+        isTranscribingSTT = false;
         console.log('[agent-voice] /stt OK:', 'ms=' + dt, data);
         const text = (data && data.text ? String(data.text) : '').trim();
         const sttLang = data && typeof data.language === 'string' ? data.language : null;
@@ -1628,7 +1668,7 @@
         setState('idle');
         setCaption('Voice transcription failed — tap to retry or type below.', true);
       } finally {
-        if (myTurn === turnId) isTranscribingSTT = false;
+        if (myTurn === turnId || !voiceModeActive) isTranscribingSTT = false;
       }
     }
 
