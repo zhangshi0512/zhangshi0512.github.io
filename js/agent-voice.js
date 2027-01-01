@@ -1387,6 +1387,7 @@
 
       // 1. Direct persona / self-intro / high-level resume: ZERO KB, ZERO static filler
       if (intent === 'persona_only') {
+        if (bgJob && bgJob.status === 'ready') cancelBgJob();
         sendForegroundVoiceQuery(trimmed, resolvedLang, queryLang, 'persona_only', false);
         return;
       }
