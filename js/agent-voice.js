@@ -370,6 +370,7 @@
     let activeThinkingUtterance = null; // { text, lang } while waiting for first audio
     let duplexCooldownUntil = 0; // post-TTS echo guard so speaker tail doesn't re-trigger mic
     let fgHasSpoken = false; // true once current foreground turn actually started audio playback
+    let isTranscribingSTT = false; // true while /stt is in flight (don't silently drop speech!)
     let bgJob = null; // { id, query, displayQuery, lang, startedAt, status, abort, resultText, resultSources, resultMeta, resultLang, hadForegroundDetour }
     let bgJobSeq = 0;
 
@@ -983,7 +984,7 @@
     function finishFgAndMaybeDeliverBg(lang, myTurn, opts) {
       if (myTurn !== turnId || !voiceModeActive) return;
       const keepThinkingIfBgRunning = !!(opts && opts.keepThinkingIfBgRunning);
-      duplexCooldownUntil = performance.now() + 650;
+      duplexCooldownUntil = performance.now() + 280;
       duplexOnsetAt = 0;
       duplexBargeAt = 0;
       if (bgJob && bgJob.status === 'ready') {
@@ -1540,6 +1541,7 @@
       }
 
       const myTurn = turnId;
+      isTranscribingSTT = true;
       setState('thinking');
       setCaption(resolveRecognitionLang().startsWith('zh') ? '正在识别语音…' : 'Transcribing…', true);
       try {
@@ -1553,8 +1555,12 @@
           body: blob,
         });
         const dt = Math.round(performance.now() - t0);
-        if (myTurn !== turnId || !voiceModeActive) {
-          console.log('[agent-voice] /stt response ignored (turn superseded or voice mode closed)');
+        if (!voiceModeActive) {
+          console.log('[agent-voice] /stt response ignored (voice mode closed)');
+          return;
+        }
+        if (myTurn !== turnId) {
+          console.log('[agent-voice] /stt response ignored (turn superseded, myTurn=' + myTurn + ' cur=' + turnId + ')');
           return;
         }
         if (!resp.ok) {
@@ -1621,6 +1627,8 @@
         fallbackForm.classList.add('visible');
         setState('idle');
         setCaption('Voice transcription failed — tap to retry or type below.', true);
+      } finally {
+        if (myTurn === turnId) isTranscribingSTT = false;
       }
     }
 
@@ -1658,13 +1666,16 @@
       duplexSpeechFrames = [];
       const peak = duplexMaxLevel;
       const elapsedMs = Math.round(performance.now() - duplexCaptureStartedAt);
-      // Ignore ultra-short noise bursts (< 450ms) that cause Whisper "you" / "Bye." hallucinations
-      if (elapsedMs < 450 || peak < 0.085) {
+      // Ignore ultra-short clicks (< 380ms) or near-silence (< 0.052) that trigger Whisper hallucinations,
+      // without dropping soft real conversational speech across laptop mics + Chrome AEC.
+      if (elapsedMs < 380 || peak < 0.052) {
         console.log('[agent-voice] Ignoring brief noise burst:', { elapsedMs, peak: Number(peak.toFixed(4)) });
         if (pendingUtterance) {
           const toSend = pendingUtterance;
           pendingUtterance = null;
           submitVoiceQuery(toSend.text, toSend.lang);
+        } else if (bgJob && bgJob.status === 'running') {
+          setState('thinking');
         } else {
           setState('idle');
         }
@@ -1773,10 +1784,10 @@
             if (voiceLevel < duplexNoiseFloor * 2.2) {
               duplexNoiseFloor = Math.max(0.012, Math.min(0.08, duplexNoiseFloor * 0.97 + voiceLevel * 0.03));
             }
-            const startThresh = Math.max(0.08, duplexNoiseFloor * 2.6);
+            const startThresh = Math.max(0.048, duplexNoiseFloor * 2.3);
             if (voiceLevel > startThresh) {
               if (!duplexOnsetAt) duplexOnsetAt = now;
-              else if (now - duplexOnsetAt >= 160) {
+              else if (now - duplexOnsetAt >= 120) {
                 console.log('[agent-voice] Duplex speech onset:', {
                   voiceLevel: Number(voiceLevel.toFixed(4)),
                   noiseFloor: Number(duplexNoiseFloor.toFixed(4)),
@@ -1801,18 +1812,21 @@
               duplexOnsetAt = 0;
             }
           } else if (state === 'speaking' || state === 'thinking') {
-            // During 'thinking' (before AI starts speaking), user resuming speech is likely
-            // continuing their thought — use a responsive 220ms threshold and preserve their first half!
+            // While /stt is still transcribing a just-finished breath, don't drop it via barge-in —
+            // require a clearer sustained onset (or wait a tick) so quick multi-breath speech stays intact.
             const isThinkingPhase = state === 'thinking';
-            const bargeThresh = isThinkingPhase
-              ? Math.max(0.095, duplexNoiseFloor * 2.8)
-              : Math.max(0.16, duplexNoiseFloor * 3.6, ttsLevel * 0.58);
-            const bargeHoldMs = isThinkingPhase ? 220 : 320;
+            const bargeThresh = isTranscribingSTT
+              ? Math.max(0.11, duplexNoiseFloor * 3.0)
+              : isThinkingPhase
+                ? Math.max(0.068, duplexNoiseFloor * 2.4)
+                : Math.max(0.11, duplexNoiseFloor * 3.0, ttsLevel * 0.45);
+            const bargeHoldMs = isTranscribingSTT ? 380 : isThinkingPhase ? 220 : 280;
             if (voiceLevel > bargeThresh) {
               if (!duplexBargeAt) duplexBargeAt = now;
               else if (now - duplexBargeAt >= bargeHoldMs) {
                 console.log('[agent-voice] VOICE BARGE-IN triggered!', {
                   phase: state,
+                  transcribing: isTranscribingSTT,
                   voiceLevel: Number(voiceLevel.toFixed(4)),
                   ttsLevel: Number(ttsLevel.toFixed(4)),
                   bargeThresh: Number(bargeThresh.toFixed(4)),
@@ -1824,10 +1838,10 @@
                   // Decoupled mode: NEVER abort bgJob or blindly concatenate strings!
                   // Let /voice-route semantically decide interrupt_meta vs continue_prev vs cancel_bg.
                   console.log('[agent-voice] Foreground barge-in while bgJob runs (preserving bgJob #' + bgJob.id + ')');
-                } else if (isThinkingPhase && activeThinkingUtterance) {
-                  pendingUtterance = activeThinkingUtterance;
-                  console.log('[agent-voice] Preserving unfinished thought for merge:', pendingUtterance.text);
                 }
+                // Note: no longer blindly merging activeThinkingUtterance into pendingUtterance here —
+                // that caused duplicate queries like "你听到我说话吗，我问你听得到我说话吗"!
+                isTranscribingSTT = false;
                 interruptTurn();
                 duplexCapturing = true;
                 duplexCaptureStartedAt = now;
@@ -1849,7 +1863,7 @@
         } else {
           // Currently capturing user speech
           if (voiceLevel > duplexMaxLevel) duplexMaxLevel = voiceLevel;
-          const stopThresh = Math.max(0.055, duplexNoiseFloor * 1.75);
+          const stopThresh = Math.max(0.032, duplexNoiseFloor * 1.5);
           if (voiceLevel > stopThresh) {
             duplexLastVoiceAt = now;
           }
