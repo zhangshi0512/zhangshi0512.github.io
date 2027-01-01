@@ -1781,7 +1781,7 @@
           setCaption(combinedText, false);
           submitVoiceQuery(combinedText, combinedLang);
         } else {
-          console.warn('[agent-voice] /stt returned empty text (maxMicLevel=' + maxLevel.toFixed(4) + ')');
+          console.log('[agent-voice] /stt returned empty text (maxMicLevel=' + maxLevel.toFixed(4) + ')');
           const silentMic = maxLevel < 0.002;
           const trackLabel = (micStream && micStream.getAudioTracks()[0] && micStream.getAudioTracks()[0].label) || '';
           const msg = silentMic
@@ -1983,7 +1983,7 @@
               ? Math.max(0.16, duplexNoiseFloor * 3.6)
               : isThinkingPhase
                 ? Math.max(0.10, duplexNoiseFloor * 3.0)
-                : Math.max(0.18, duplexNoiseFloor * 4.0, ttsLevel * 0.55);
+                : Math.max(0.18, duplexNoiseFloor * 4.0, ttsLevel * 0.90);
             const bargeHoldMs = isTranscribingSTT ? 420 : isThinkingPhase ? 260 : 320;
             if (voiceLevel > bargeThresh) {
               if (!duplexBargeAt) duplexBargeAt = now;
