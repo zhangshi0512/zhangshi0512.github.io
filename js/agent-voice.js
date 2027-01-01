@@ -374,6 +374,7 @@
     let bgJob = null; // { id, query, displayQuery, lang, startedAt, status, abort, resultText, resultSources, resultMeta, resultLang, hadForegroundDetour }
     let bgJobSeq = 0;
     let bgAckTimer = null; // delay ack by ~1.2s so fast lookups speak the real answer directly!
+    let pausedTurn = null; // { lang, items: [{ text, lang }] } saved on barge-in so false alarms auto-resume!
 
     let recognition = null;
     let interimTranscript = '';
@@ -657,6 +658,7 @@
     // ─── Streaming Audio Queue (Prefetch max 2 + Web Audio) ──
     function createAudioQueue() {
       const items = [];
+      let currentItem = null;
       let playing = false;
       let activeSource = null;
       let streamFinished = false;
@@ -672,8 +674,22 @@
         onAllFinished = doneCb || null;
       }
 
+      function snapshotRemaining() {
+        const out = [];
+        if (currentItem && currentItem.text) {
+          out.push({ text: currentItem.text, lang: currentItem.lang });
+        }
+        for (let i = 0; i < items.length; i++) {
+          if (items[i] && items[i].text) {
+            out.push({ text: items[i].text, lang: items[i].lang });
+          }
+        }
+        return out;
+      }
+
       function stop() {
         items.length = 0;
+        currentItem = null;
         playing = false;
         streamFinished = false;
         inFlightFetches = 0;
@@ -830,11 +846,15 @@
         while (items.length > 0 && myTurn === turnId) {
           kickPrefetch();
           const next = items.shift();
+          currentItem = next;
           if (!next.bufferPromise) {
             next.bufferPromise = fetchTTSBuffer(next.text, next.lang, next.signal);
           }
           const result = await next.bufferPromise;
-          if (myTurn !== turnId || !result || result.aborted || result.empty) continue;
+          if (myTurn !== turnId || !result || result.aborted || result.empty) {
+            if (currentItem === next) currentItem = null;
+            continue;
+          }
 
           // Pre-Speech Clear Gate: only yield if user has CONFIRMED active speech capture (not a 16ms blip!)
           if (duplexActive && duplexCapturing) {
@@ -888,8 +908,10 @@
           } else if (result.fallback) {
             await playSpeechSynthesisFallback(result.text, result.lang);
           }
+          if (currentItem === next) currentItem = null;
         }
 
+        currentItem = null;
         playing = false;
         if (myTurn === turnId && streamFinished && items.length === 0 && onAllFinished) {
           const cb = onAllFinished;
@@ -898,7 +920,7 @@
         }
       }
 
-      return { reset, stop, enqueue, markStreamFinished };
+      return { reset, stop, enqueue, markStreamFinished, snapshotRemaining };
     }
 
     const audioQueue = createAudioQueue();
@@ -1001,6 +1023,48 @@
         turnAbort.abort();
         turnAbort = null;
       }
+    }
+
+    function recoverAfterFalseAlarm(fallbackMsg) {
+      if (!voiceModeActive) return;
+      if (pendingUtterance) {
+        const toSend = pendingUtterance;
+        pendingUtterance = null;
+        console.log('[agent-voice] False alarm recovery -> submitting pendingUtterance');
+        submitVoiceQuery(toSend.text, toSend.lang);
+        return;
+      }
+      if (bgJob && bgJob.status === 'ready') {
+        pausedTurn = null;
+        console.log('[agent-voice] False alarm recovery -> delivering ready bgJob #' + bgJob.id);
+        maybeDeliverBgResult(true);
+        return;
+      }
+      if (pausedTurn && Array.isArray(pausedTurn.items) && pausedTurn.items.length) {
+        const toResume = pausedTurn;
+        pausedTurn = null;
+        console.log('[agent-voice] False alarm recovery -> resuming paused TTS items:', toResume.items.length);
+        interruptTurn();
+        const myTurn = turnId;
+        turnAbort = new AbortController();
+        const signal = turnAbort.signal;
+        audioQueue.reset(myTurn, () => {
+          finishFgAndMaybeDeliverBg(toResume.lang, myTurn);
+        });
+        for (let i = 0; i < toResume.items.length; i++) {
+          audioQueue.enqueue(toResume.items[i].text, toResume.items[i].lang, signal);
+        }
+        audioQueue.markStreamFinished();
+        return;
+      }
+      if (bgJob && bgJob.status === 'running') {
+        setState('thinking');
+        const isZh = resolveRecognitionLang().startsWith('zh');
+        setCaption(isZh ? '还在整理刚才的资料…' : 'Still pulling up your answer…', true);
+        return;
+      }
+      setState('idle');
+      if (fallbackMsg) setCaption(fallbackMsg, true);
     }
 
     function isFgBusy() {
@@ -1643,30 +1707,28 @@
             return;
           }
 
+          // Confirmed real human speech! Discard any paused turn snapshot before handling the new utterance.
+          pausedTurn = null;
           setCaption(combinedText, false);
           submitVoiceQuery(combinedText, combinedLang);
         } else {
           console.warn('[agent-voice] /stt returned empty text (maxMicLevel=' + maxLevel.toFixed(4) + ')');
-          setState('idle');
           const silentMic = maxLevel < 0.002;
           const trackLabel = (micStream && micStream.getAudioTracks()[0] && micStream.getAudioTracks()[0].label) || '';
-          setCaption(
-            silentMic
-              ? (resolveRecognitionLang().startsWith('zh')
-                  ? '未检测到麦克风声音（音量 0' + (trackLabel ? ' · ' + trackLabel : '') + '），请检查浏览器麦克风设备。'
-                  : 'No microphone signal detected (level 0). Check your browser mic device.')
-              : (keepMicLive
-                  ? (resolveRecognitionLang().startsWith('zh') ? '全双工监听中，随时开口说话…' : 'Duplex live — just speak anytime…')
-                  : (resolveRecognitionLang().startsWith('zh') ? '没听清楚，点击再试一次。' : "Didn't catch that — tap to retry.")),
-            true
-          );
+          const msg = silentMic
+            ? (resolveRecognitionLang().startsWith('zh')
+                ? '未检测到麦克风声音（音量 0' + (trackLabel ? ' · ' + trackLabel : '') + '），请检查浏览器麦克风设备。'
+                : 'No microphone signal detected (level 0). Check your browser mic device.')
+            : (keepMicLive
+                ? (resolveRecognitionLang().startsWith('zh') ? '全双工监听中，随时开口说话…' : 'Duplex live — just speak anytime…')
+                : (resolveRecognitionLang().startsWith('zh') ? '没听清楚，点击再试一次。' : "Didn't catch that — tap to retry."));
+          recoverAfterFalseAlarm(msg);
         }
       } catch (err) {
         console.error('[agent-voice] /stt exception:', err);
         if (myTurn !== turnId || !voiceModeActive) return;
         fallbackForm.classList.add('visible');
-        setState('idle');
-        setCaption('Voice transcription failed — tap to retry or type below.', true);
+        recoverAfterFalseAlarm('Voice transcription failed — tap to retry or type below.');
       } finally {
         if (myTurn === turnId || !voiceModeActive) isTranscribingSTT = false;
       }
@@ -1679,6 +1741,7 @@
       clearPendingGrace();
       pendingUtterance = null;
       activeThinkingUtterance = null;
+      pausedTurn = null;
       cancelBgJob();
       duplexPreBuffer = [];
       duplexSpeechFrames = [];
@@ -1706,19 +1769,11 @@
       duplexSpeechFrames = [];
       const peak = duplexMaxLevel;
       const elapsedMs = Math.round(performance.now() - duplexCaptureStartedAt);
-      // Ignore ultra-short clicks (< 380ms) or near-silence (< 0.052) that trigger Whisper hallucinations,
-      // without dropping soft real conversational speech across laptop mics + Chrome AEC.
-      if (elapsedMs < 380 || peak < 0.052) {
+      // Ignore ultra-short clicks (< 380ms) or quiet noise (< 0.065) that trigger Whisper hallucinations,
+      // and auto-resume any paused TTS or ready bgJob instead of sitting in dead silence!
+      if (elapsedMs < 380 || peak < 0.065) {
         console.log('[agent-voice] Ignoring brief noise burst:', { elapsedMs, peak: Number(peak.toFixed(4)) });
-        if (pendingUtterance) {
-          const toSend = pendingUtterance;
-          pendingUtterance = null;
-          submitVoiceQuery(toSend.text, toSend.lang);
-        } else if (bgJob && bgJob.status === 'running') {
-          setState('thinking');
-        } else {
-          setState('idle');
-        }
+        recoverAfterFalseAlarm();
         return;
       }
       const sampleRate = (audioCtx && audioCtx.sampleRate) || 48000;
@@ -1824,10 +1879,10 @@
             if (voiceLevel < duplexNoiseFloor * 2.2) {
               duplexNoiseFloor = Math.max(0.012, Math.min(0.08, duplexNoiseFloor * 0.97 + voiceLevel * 0.03));
             }
-            const startThresh = Math.max(0.048, duplexNoiseFloor * 2.3);
+            const startThresh = Math.max(0.065, duplexNoiseFloor * 2.8);
             if (voiceLevel > startThresh) {
               if (!duplexOnsetAt) duplexOnsetAt = now;
-              else if (now - duplexOnsetAt >= 120) {
+              else if (now - duplexOnsetAt >= 140) {
                 console.log('[agent-voice] Duplex speech onset:', {
                   voiceLevel: Number(voiceLevel.toFixed(4)),
                   noiseFloor: Number(duplexNoiseFloor.toFixed(4)),
@@ -1856,11 +1911,11 @@
             // require a clearer sustained onset (or wait a tick) so quick multi-breath speech stays intact.
             const isThinkingPhase = state === 'thinking';
             const bargeThresh = isTranscribingSTT
-              ? Math.max(0.11, duplexNoiseFloor * 3.0)
+              ? Math.max(0.16, duplexNoiseFloor * 3.6)
               : isThinkingPhase
-                ? Math.max(0.068, duplexNoiseFloor * 2.4)
-                : Math.max(0.11, duplexNoiseFloor * 3.0, ttsLevel * 0.45);
-            const bargeHoldMs = isTranscribingSTT ? 380 : isThinkingPhase ? 220 : 280;
+                ? Math.max(0.10, duplexNoiseFloor * 3.0)
+                : Math.max(0.18, duplexNoiseFloor * 4.0, ttsLevel * 0.55);
+            const bargeHoldMs = isTranscribingSTT ? 420 : isThinkingPhase ? 260 : 320;
             if (voiceLevel > bargeThresh) {
               if (!duplexBargeAt) duplexBargeAt = now;
               else if (now - duplexBargeAt >= bargeHoldMs) {
@@ -1873,14 +1928,20 @@
                 });
                 duplexBargeAt = 0;
                 clearPendingGrace();
-                const hasActiveBgJob = !!(bgJob && bgJob.status === 'running');
+                // Snapshot any unplayed speaking items so false-alarm noises auto-resume cleanly!
+                if (state === 'speaking') {
+                  const rem = audioQueue.snapshotRemaining();
+                  if (rem.length) {
+                    pausedTurn = { lang: lastDetectedLang || 'zh', items: rem };
+                    console.log('[agent-voice] Saved pausedTurn snapshot for false-alarm recovery:', rem.length);
+                  }
+                }
+                const hasActiveBgJob = !!(bgJob && (bgJob.status === 'running' || bgJob.status === 'ready'));
                 if (hasActiveBgJob) {
                   // Decoupled mode: NEVER abort bgJob or blindly concatenate strings!
-                  // Let /voice-route semantically decide interrupt_meta vs continue_prev vs cancel_bg.
-                  console.log('[agent-voice] Foreground barge-in while bgJob runs (preserving bgJob #' + bgJob.id + ')');
+                  // Let /voice-route semantically decide deliver_bg vs interrupt_meta vs continue_prev vs cancel_bg.
+                  console.log('[agent-voice] Foreground barge-in while bgJob active (preserving bgJob #' + bgJob.id + ', status=' + bgJob.status + ')');
                 }
-                // Note: no longer blindly merging activeThinkingUtterance into pendingUtterance here —
-                // that caused duplicate queries like "你听到我说话吗，我问你听得到我说话吗"!
                 isTranscribingSTT = false;
                 interruptTurn();
                 duplexCapturing = true;
