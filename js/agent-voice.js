@@ -375,6 +375,7 @@
     let bgJobSeq = 0;
     let bgAckTimer = null; // delay ack by ~1.2s so fast lookups speak the real answer directly!
     let pausedTurn = null; // { lang, items: [{ text, lang }] } saved on barge-in so false alarms auto-resume!
+    let lastAnswer = null; // { text, lang, sources, meta } cached for instant repeat_last replay!
 
     let recognition = null;
     let interimTranscript = '';
@@ -857,8 +858,15 @@
           }
 
           // Pre-Speech Clear Gate: only yield if user has CONFIRMED active speech capture (not a 16ms blip!)
+          // IMPORTANT: save remaining items into pausedTurn so a noise blip right as the first chunk
+          // finishes decoding NEVER silently destroys a completed bgJob/answer!
           if (duplexActive && duplexCapturing) {
             console.log('[agent-voice] Pre-Speech Clear Gate: user is actively capturing speech, yielding floor');
+            const rem = snapshotRemaining();
+            if (rem.length) {
+              pausedTurn = { lang: (result && result.lang) || lastDetectedLang || 'zh', items: rem };
+              console.log('[agent-voice] Saved pausedTurn at Pre-Speech Clear Gate:', rem.length);
+            }
             if (activeThinkingUtterance && !pendingUtterance) {
               pendingUtterance = activeThinkingUtterance;
             }
@@ -1140,6 +1148,12 @@
         detour: !!job.hadForegroundDetour,
         chars: spokenText.length,
       });
+      lastAnswer = {
+        text,
+        lang: resolvedLang,
+        sources: job.resultSources || [],
+        meta: job.resultMeta || null,
+      };
       sourcesEl.innerHTML = '';
       if (job.resultSources && job.resultSources.length) {
         renderSources(job.resultSources, job.resultMeta);
@@ -1244,6 +1258,9 @@
         finishFgAndMaybeDeliverBg(queryLang, myTurn);
       });
 
+      let fgFullText = '';
+      let fgSources = [];
+      let fgMeta = null;
       bridge.sendVoiceQuery(trimmed, {
         signal,
         language: resolvedLang,
@@ -1255,16 +1272,34 @@
           }
         },
         onSources: (sources, meta) => {
-          if (myTurn === turnId) renderSources(sources, meta);
+          if (myTurn === turnId) {
+            fgSources = sources || [];
+            fgMeta = meta || null;
+            renderSources(sources, meta);
+          }
         },
         onChunk: (delta) => {
-          if (myTurn === turnId) chunker.feed(delta);
+          if (myTurn === turnId) {
+            fgFullText += delta || '';
+            chunker.feed(delta);
+          }
         },
         onRollback: () => {
-          if (myTurn === turnId) chunker.reset();
+          if (myTurn === turnId) {
+            fgFullText = '';
+            chunker.reset();
+          }
         },
         onDone: () => {
           if (myTurn !== turnId) return;
+          if (fgFullText.trim()) {
+            lastAnswer = {
+              text: fgFullText.trim(),
+              lang: resolvedLang,
+              sources: fgSources,
+              meta: fgMeta,
+            };
+          }
           chunker.flush();
           audioQueue.markStreamFinished();
         },
@@ -1410,6 +1445,39 @@
       // 2.5. Background answer is ALREADY ready and user asked for progress/results -> speak immediately!
       if (intent === 'deliver_bg' && bgJob && bgJob.status === 'ready') {
         maybeDeliverBgResult(true);
+        return;
+      }
+
+      // 2.6. User didn't hear the last answer or asked to repeat it -> replay verbatim immediately!
+      if (intent === 'repeat_last') {
+        if (bgJob && bgJob.status === 'ready') {
+          maybeDeliverBgResult(true);
+          return;
+        }
+        if (lastAnswer && lastAnswer.text) {
+          console.log('[agent-voice] Replaying lastAnswer verbatim:', lastAnswer.text.slice(0, 40));
+          sourcesEl.innerHTML = '';
+          if (lastAnswer.sources && lastAnswer.sources.length) {
+            renderSources(lastAnswer.sources, lastAnswer.meta);
+          }
+          speakTextImmediate(lastAnswer.text, lastAnswer.lang || resolvedLang, myTurn, () => {
+            finishFgAndMaybeDeliverBg(lastAnswer.lang || queryLang, myTurn);
+          });
+          return;
+        }
+        // Fallback: pull latest assistant text from chat history if available
+        const hist = typeof bridge.getHistory === 'function' ? bridge.getHistory() : [];
+        const prevAssistant = [...hist].reverse().find((m) => m && m.role === 'assistant' && m.content && m.content.trim());
+        if (prevAssistant) {
+          speakTextImmediate(prevAssistant.content.trim(), resolvedLang, myTurn, () => {
+            finishFgAndMaybeDeliverBg(queryLang, myTurn);
+          });
+          return;
+        }
+        const noPrev = queryLang === 'zh' ? '前面还没有可重播的回答，你可以直接再问我一次。' : "I don't have a previous answer to repeat yet — feel free to ask again.";
+        speakTextImmediate(noPrev, resolvedLang, myTurn, () => {
+          finishFgAndMaybeDeliverBg(queryLang, myTurn);
+        });
         return;
       }
 
