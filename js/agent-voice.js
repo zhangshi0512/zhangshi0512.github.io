@@ -368,6 +368,7 @@
     let pendingUtterance = null; // { text, lang }
     let pendingGraceTimer = null;
     let activeThinkingUtterance = null; // { text, lang } while waiting for first audio
+    let duplexCooldownUntil = 0; // post-TTS echo guard so speaker tail doesn't re-trigger mic
 
     let recognition = null;
     let interimTranscript = '';
@@ -830,9 +831,9 @@
           const result = await next.bufferPromise;
           if (myTurn !== turnId || !result || result.aborted || result.empty) continue;
 
-          // Pre-Speech Clear Gate: if the user is actively speaking at this exact ms, yield the floor!
-          if (duplexActive && (duplexCapturing || duplexOnsetAt > 0)) {
-            console.log('[agent-voice] Pre-Speech Clear Gate: user is speaking, yielding floor');
+          // Pre-Speech Clear Gate: only yield if user has CONFIRMED active speech capture (not a 16ms blip!)
+          if (duplexActive && duplexCapturing) {
+            console.log('[agent-voice] Pre-Speech Clear Gate: user is actively capturing speech, yielding floor');
             if (activeThinkingUtterance && !pendingUtterance) {
               pendingUtterance = activeThinkingUtterance;
             }
@@ -841,7 +842,10 @@
           }
 
           // First real audio is ready — fade out any thinking filler & lock in turn!
+          // Also clear any stale pendingUtterance so a completed turn can NEVER leak into the next turn!
           activeThinkingUtterance = null;
+          pendingUtterance = null;
+          clearPendingGrace();
           stopFiller(120);
           setState('speaking');
           setCaption(result.text, false);
@@ -982,8 +986,11 @@
       const b = (nextText || '').trim();
       if (!a) return b;
       if (!b) return a;
-      const needsSpace = /[A-Za-z0-9]$/.test(a) && /^[A-Za-z0-9]/.test(b);
-      return a + (needsSpace ? ' ' : '，') + b;
+      const isCjk = /[\u4e00-\u9fff\u3040-\u30ff]/.test(a);
+      if (isCjk) {
+        return /[，,。！？.!?\s]$/.test(a) ? a + b : a + '，' + b;
+      }
+      return a + ' ' + b;
     }
 
     // ─── Send Voice Query ────────────────────────────────────
@@ -1030,6 +1037,10 @@
 
       audioQueue.reset(myTurn, () => {
         if (myTurn !== turnId || !voiceModeActive) return;
+        // 650ms post-TTS cooldown so room reverberation / speaker tail never triggers a phantom turn
+        duplexCooldownUntil = performance.now() + 650;
+        duplexOnsetAt = 0;
+        duplexBargeAt = 0;
         setState('idle');
         if (duplexEnabled && duplexActive) {
           setCaption(
@@ -1332,6 +1343,18 @@
       duplexSpeechFrames = [];
       const peak = duplexMaxLevel;
       const elapsedMs = Math.round(performance.now() - duplexCaptureStartedAt);
+      // Ignore ultra-short noise bursts (< 450ms) that cause Whisper "you" / "Bye." hallucinations
+      if (elapsedMs < 450 || peak < 0.085) {
+        console.log('[agent-voice] Ignoring brief noise burst:', { elapsedMs, peak: Number(peak.toFixed(4)) });
+        if (pendingUtterance) {
+          const toSend = pendingUtterance;
+          pendingUtterance = null;
+          submitVoiceQuery(toSend.text, toSend.lang);
+        } else {
+          setState('idle');
+        }
+        return;
+      }
       const sampleRate = (audioCtx && audioCtx.sampleRate) || 48000;
       const wavBlob = encodeWav16k(frames, sampleRate);
       console.log('[agent-voice] Duplex utterance committed:', {
@@ -1427,6 +1450,10 @@
 
         if (!duplexCapturing) {
           if (state === 'idle') {
+            if (now < duplexCooldownUntil) {
+              duplexOnsetAt = 0;
+              return;
+            }
             // Adapt ambient noise floor slowly when idle
             if (voiceLevel < duplexNoiseFloor * 2.2) {
               duplexNoiseFloor = Math.max(0.012, Math.min(0.08, duplexNoiseFloor * 0.97 + voiceLevel * 0.03));
