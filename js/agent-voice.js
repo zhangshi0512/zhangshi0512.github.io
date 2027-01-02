@@ -117,8 +117,8 @@
 
       .ac-voice-orb-wrap {
         position: relative;
-        width: min(290px, 38vh);
-        height: min(290px, 38vh);
+        width: min(240px, 30vh);
+        height: min(240px, 30vh);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -145,6 +145,7 @@
 
       .ac-voice-user-caption {
         display: none;
+        flex: 0 0 auto;
         max-width: 100%;
         font-family: var(--font-body, 'DM Mono', monospace);
         font-size: 11px;
@@ -223,8 +224,9 @@
       .ac-voice-caption-box {
         width: 100%;
         max-width: 680px;
-        min-height: 84px;
-        max-height: 180px;
+        min-height: 110px;
+        max-height: 240px;
+        flex: 1 1 auto;
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -238,7 +240,10 @@
         font-size: 15px;
         line-height: 1.75;
         color: var(--fg, oklch(96% 0.008 80));
-        max-height: 132px;
+        flex: 0 1 auto;
+        min-height: 0;
+        width: 100%;
+        max-height: 124px;
         overflow-y: auto;
         scrollbar-width: none;
         word-break: break-word;
@@ -250,6 +255,7 @@
         font-size: 13px;
       }
       .ac-voice-sources {
+        flex: 0 0 auto;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
