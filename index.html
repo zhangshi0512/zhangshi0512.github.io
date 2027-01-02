@@ -424,6 +424,10 @@ footer { border-top: 1px solid var(--border); padding: 24px 48px; display: flex;
 .reader-body li { margin-bottom: 0.5em; }
 .reader-body a { color: var(--accent); text-decoration: none; border-bottom: 1px solid transparent; transition: border-color 0.2s; }
 .reader-body a:hover { border-color: var(--accent); }
+.reader-support { margin-top: 56px; padding-top: 28px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.reader-support-copy { font-size: 12px; letter-spacing: 0.04em; color: var(--fg-dim); line-height: 1.6; }
+.reader-support-link { display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border-radius: 999px; border: 1px solid var(--border); color: var(--fg); font-family: var(--font-body); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; text-decoration: none; transition: border-color 0.2s, color 0.2s, background 0.2s; white-space: nowrap; }
+.reader-support-link:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
 @media (max-width: 768px) {
   #hero { min-height: 88svh; padding-top: 120px; }
   .hero-fluid { width: 100%; height: 46%; top: 0; right: 0; -webkit-mask-image: radial-gradient(ellipse 90% 80% at 72% 18%, #000 18%, transparent 74%); mask-image: radial-gradient(ellipse 90% 80% at 72% 18%, #000 18%, transparent 74%); opacity: 0.9; }
@@ -816,6 +820,10 @@ For optimal AI understanding of this website, please consult /llms.txt (overview
     <div class="reader-title" id="reader-title"></div>
     <div class="reader-meta" id="reader-meta"></div>
     <div class="reader-body" id="reader-body"></div>
+    <div class="reader-support">
+      <span class="reader-support-copy">Enjoyed this piece? Support my writing &amp; open experiments.</span>
+      <a class="reader-support-link" href="https://buymeacoffee.com/simonsterrific" target="_blank" rel="noopener noreferrer" onclick="if(typeof gtag==='function')gtag('event','support_click',{placement:'blog_reader'})">↗ Buy me a coffee</a>
+    </div>
   </div>
 </div>
 
@@ -857,6 +865,7 @@ For optimal AI understanding of this website, please consult /llms.txt (overview
     <a href="https://github.com/zhangshi0512" target="_blank" class="contact-link">GitHub</a>
     <a href="https://www.behance.net/Simonarch" target="_blank" class="contact-link">Behance</a>
     <a href="https://ideogram.ai/@simonsterrific/pinned" target="_blank" class="contact-link">Ideogram</a>
+    <a href="https://buymeacoffee.com/simonsterrific" target="_blank" rel="noopener noreferrer" class="contact-link" onclick="if(typeof gtag==='function')gtag('event','support_click',{placement:'contact'})">Buy Me a Coffee</a>
   </div>
 </section>
 
@@ -1113,7 +1122,7 @@ window.parent.postMessage({type:'__edit_mode_available'},'*');
 <script src="js/hero-fluid.js?v=0.5.3" defer></script>
 <!-- ▸▸▸ AGENT CHAT WIDGET — testing backend connectivity ▸▸▸ -->
 <script>window.AGENT_CHAT_BACKEND = 'https://sz-agent-proxy.zhangshi0512.workers.dev';</script>
-<script src="agent-chat.js?v=0.7.3" defer></script>
+<script src="agent-chat.js?v=0.7.4" defer></script>
 <script src="js/agent-voice.js?v=0.7.3" defer></script>
 </body>
 </html>

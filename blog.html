@@ -115,6 +115,10 @@ section { padding: 120px 48px; }
 .reader-body li { margin-bottom: 0.5em; }
 .reader-body a { color: var(--accent); text-decoration: none; border-bottom: 1px solid transparent; transition: border-color 0.2s; }
 .reader-body a:hover { border-color: var(--accent); }
+.reader-support { margin-top: 56px; padding-top: 28px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.reader-support-copy { font-size: 12px; letter-spacing: 0.04em; color: var(--fg-dim); line-height: 1.6; }
+.reader-support-link { display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border-radius: 999px; border: 1px solid var(--border); color: var(--fg); font-family: var(--font-body); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; text-decoration: none; transition: border-color 0.2s, color 0.2s, background 0.2s; white-space: nowrap; }
+.reader-support-link:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
 @media (max-width: 600px) {
   #blog-reader { padding: 72px 16px 96px; }
   .reader-title { font-size: clamp(32px, 9vw, 56px); }
@@ -175,6 +179,10 @@ For optimal AI understanding of this blog, please consult /llms.txt and /llms-fu
     <div class="reader-title" id="reader-title"></div>
     <div class="reader-meta" id="reader-meta"></div>
     <div class="reader-body" id="reader-body"></div>
+    <div class="reader-support">
+      <span class="reader-support-copy">Enjoyed this piece? Support my writing &amp; open experiments.</span>
+      <a class="reader-support-link" href="https://buymeacoffee.com/simonsterrific" target="_blank" rel="noopener noreferrer" onclick="if(typeof gtag==='function')gtag('event','support_click',{placement:'blog_reader'})">↗ Buy me a coffee</a>
+    </div>
   </div>
 </div>
 
