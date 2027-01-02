@@ -122,7 +122,12 @@ body::before {
 /* CURSOR */
 #cursor { position: fixed; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); pointer-events: none; z-index: 10000; transform: translate(-50%,-50%); mix-blend-mode: difference; }
 #cursor-ring { position: fixed; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--fg-dim); pointer-events: none; z-index: 9999; transform: translate(-50%,-50%); transition: width 0.35s cubic-bezier(0.16,1,0.3,1), height 0.35s cubic-bezier(0.16,1,0.3,1), border-color 0.3s, box-shadow 0.35s; display: flex; align-items: center; justify-content: center; }
-#cursor-ring .cursor-ask-label { font-family: var(--font-display); font-size: 7px; letter-spacing: 0.2em; color: var(--accent); opacity: 0; transition: opacity 0.25s; position: absolute; pointer-events: none; }
+#cursor-ring .cursor-ask-label { font-family: var(--font-display); font-size: 8px; letter-spacing: 0.16em; color: var(--accent); opacity: 0; transition: opacity 0.25s; position: absolute; pointer-events: none; display: inline-flex; flex-direction: column; align-items: center; gap: 4px; }
+#cursor-ring .cursor-wave { display: inline-flex; align-items: center; gap: 2px; height: 10px; }
+#cursor-ring .cursor-wave i { display: block; width: 1.5px; height: 4px; border-radius: 2px; background: var(--accent); animation: cursor-wave-bar 1.2s ease-in-out infinite; }
+#cursor-ring .cursor-wave i:nth-child(2) { height: 9px; animation-delay: 0.18s; }
+#cursor-ring .cursor-wave i:nth-child(3) { height: 5px; animation-delay: 0.36s; }
+@keyframes cursor-wave-bar { 0%, 100% { transform: scaleY(0.45); opacity: 0.65; } 50% { transform: scaleY(1.15); opacity: 1; } }
 body.fluid-zone #cursor-ring { width: 80px; height: 80px; border-color: var(--accent); box-shadow: 0 0 28px var(--accent-dim); }
 body.fluid-zone #cursor-ring .cursor-ask-label { opacity: 1; }
 body.ac-drawer-open { cursor: auto; }
@@ -445,7 +450,7 @@ For optimal AI understanding of this website, please consult /llms.txt (overview
 
 <div id="progress"></div>
 <div id="cursor"></div>
-<div id="cursor-ring"><span class="cursor-ask-label">ASK</span></div>
+<div id="cursor-ring"><span class="cursor-ask-label"><span class="cursor-wave" aria-hidden="true"><i></i><i></i><i></i></span><span>TALK · ASK</span></span></div>
 
 
 <!-- NAV -->
@@ -466,8 +471,8 @@ For optimal AI understanding of this website, please consult /llms.txt (overview
   <div class="hero-bg-line" style="left:25%"></div>
   <div class="hero-bg-line" style="left:50%"></div>
   <div class="hero-bg-line" style="left:75%"></div>
-  <div class="hero-fluid" id="hero-fluid" aria-hidden="true">
-    <canvas id="hero-fluid-canvas"></canvas>
+  <div class="hero-fluid" id="hero-fluid">
+    <canvas id="hero-fluid-canvas" aria-hidden="true"></canvas>
   </div>
   <div class="knowledge-constellation-controls" id="knowledge-constellation-controls" role="group" aria-label="Explore Simon's knowledge topics">
     <button class="constellation-fallback" id="constellation-fallback" type="button">Explore Simon's knowledge</button>
@@ -1105,10 +1110,10 @@ window.addEventListener('message', e => {
 window.parent.postMessage({type:'__edit_mode_available'},'*');
 </script>
 
-<script src="js/hero-fluid.js?v=0.5.2" defer></script>
+<script src="js/hero-fluid.js?v=0.5.3" defer></script>
 <!-- ▸▸▸ AGENT CHAT WIDGET — testing backend connectivity ▸▸▸ -->
 <script>window.AGENT_CHAT_BACKEND = 'https://sz-agent-proxy.zhangshi0512.workers.dev';</script>
-<script src="agent-chat.js?v=0.7.0" defer></script>
-<script src="js/agent-voice.js?v=0.7.0" defer></script>
+<script src="agent-chat.js?v=0.7.2" defer></script>
+<script src="js/agent-voice.js?v=0.7.2" defer></script>
 </body>
 </html>

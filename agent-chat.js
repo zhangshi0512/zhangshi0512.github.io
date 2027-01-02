@@ -25,7 +25,7 @@
 
   // ─── Inject Styles ────────────────────────────────────────
   const STYLE = /*css*/`
-    .ac-scrim{position:fixed;inset:0;z-index:8500;background:oklch(0% 0 0/0.12);opacity:0;pointer-events:none;transition:opacity .5s cubic-bezier(.16,1,.3,1)}
+    .ac-scrim{position:fixed;inset:0;z-index:8500;background:oklch(4% 0.012 240/0.46);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);opacity:0;pointer-events:none;transition:opacity .42s cubic-bezier(.16,1,.3,1)}
     .ac-scrim.ac-open{opacity:1;pointer-events:all}
 
     .ac-fluid-hit{position:absolute;inset:0;z-index:2;background:transparent;border:none;padding:0;cursor:none}
@@ -38,36 +38,69 @@
     .ac-strip:hover,.ac-strip:focus-visible{width:5px;opacity:.85;outline:none}
     body.ac-drawer-open .ac-strip{opacity:0;pointer-events:none}
 
-    .ac-mobile-strip{display:none;position:fixed;left:0;right:0;bottom:0;z-index:7000;min-height:44px;padding:10px 16px calc(10px + env(safe-area-inset-bottom));background:oklch(12% 0.01 55/0.94);border-top:2px solid var(--accent,oklch(72% 0.20 240));font-family:var(--font-display,'Bebas Neue',sans-serif);font-size:12px;letter-spacing:.22em;color:var(--accent,oklch(72% 0.20 240));cursor:pointer;align-items:center;justify-content:center;gap:10px;backdrop-filter:blur(12px);border-left:none;border-right:none;border-bottom:none}
-    .ac-mobile-strip::before{content:'◆';font-size:8px}
+    /* Hero Dual-Entry Glass Pill (Voice-first + Chat) */
+    .ac-hero-dock{position:relative;z-index:6;display:inline-flex;align-items:center;padding:4px;border-radius:999px;background:oklch(12% 0.01 55/0.72);-webkit-backdrop-filter:blur(20px) saturate(160%);backdrop-filter:blur(20px) saturate(160%);border:1px solid oklch(100% 0 0/0.12);box-shadow:0 10px 32px oklch(0% 0 0/0.38),0 0 28px var(--accent-dim,oklch(72% 0.20 240/0.14));transition:opacity .35s ease,transform .35s cubic-bezier(.16,1,.3,1),border-color .25s}
+    .ac-hero-dock:hover{border-color:oklch(72% 0.20 240/0.45)}
+    body.ac-drawer-open .ac-hero-dock{opacity:0;pointer-events:none;transform:translateY(6px)}
+    .ac-dock-voice,.ac-dock-chat{background:none;border:none;display:inline-flex;align-items:center;gap:8px;cursor:pointer;border-radius:999px;transition:background .2s,color .2s;white-space:nowrap}
+    .ac-dock-voice{padding:8px 16px 8px 14px;color:var(--accent,oklch(72% 0.20 240));font-family:var(--font-display,'Bebas Neue',sans-serif);font-size:14px;letter-spacing:.16em;line-height:1;background:oklch(72% 0.20 240/0.1)}
+    .ac-dock-voice:hover{background:oklch(72% 0.20 240/0.2)}
+    .ac-dock-sep{width:1px;height:16px;background:oklch(100% 0 0/0.12);margin:0 2px;flex:0 0 auto}
+    .ac-dock-chat{padding:8px 14px;color:var(--fg-dim,oklch(65% 0.006 80));font-family:var(--font-body,'DM Mono',monospace);font-size:10px;letter-spacing:.14em;text-transform:uppercase;line-height:1}
+    .ac-dock-chat:hover{color:var(--fg,oklch(95% 0.008 80));background:oklch(100% 0 0/0.05)}
+    .ac-wave-bars{display:inline-flex;align-items:center;gap:2.5px;height:12px}
+    .ac-wave-bars i{display:block;width:2px;height:5px;border-radius:2px;background:var(--accent,oklch(72% 0.20 240));animation:ac-wave-bar 1.35s ease-in-out infinite}
+    .ac-wave-bars i:nth-child(2){height:11px;animation-delay:.2s}
+    .ac-wave-bars i:nth-child(3){height:7px;animation-delay:.4s}
+    @keyframes ac-wave-bar{0%,100%{transform:scaleY(.45);opacity:.65}50%{transform:scaleY(1.15);opacity:1}}
+
+    /* Right-Edge Scroll Ear-Tab (appears after scrolling past Hero) */
+    .ac-edge-dock{position:fixed;right:0;top:50%;transform:translate(100%,-50%);z-index:7100;display:inline-flex;align-items:center;gap:2px;padding:6px 6px 6px 10px;border-radius:999px 0 0 999px;background:oklch(12% 0.01 55/0.82);-webkit-backdrop-filter:blur(18px) saturate(160%);backdrop-filter:blur(18px) saturate(160%);border:1px solid oklch(100% 0 0/0.12);border-right:none;box-shadow:-6px 0 24px oklch(0% 0 0/0.35),0 0 20px var(--accent-dim,oklch(72% 0.20 240/0.12));opacity:0;pointer-events:none;transition:transform .38s cubic-bezier(.16,1,.3,1),opacity .3s ease,border-color .25s}
+    body.ac-past-hero:not(.ac-drawer-open) .ac-edge-dock{opacity:1;pointer-events:auto;transform:translate(0,-50%)}
+    .ac-edge-dock:hover{border-color:oklch(72% 0.20 240/0.45)}
+    .ac-edge-actions{display:inline-flex;align-items:center;gap:2px;max-width:0;overflow:hidden;opacity:0;transition:max-width .32s cubic-bezier(.16,1,.3,1),opacity .22s ease,margin .25s ease}
+    .ac-edge-dock:hover .ac-edge-actions,.ac-edge-dock:focus-within .ac-edge-actions{max-width:190px;opacity:1;margin-left:6px}
+    .ac-edge-trigger{background:none;border:none;padding:4px 4px 4px 2px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+    .ac-edge-btn{background:none;border:none;padding:5px 10px;border-radius:999px;cursor:pointer;font-family:var(--font-body,'DM Mono',monospace);font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-dim,oklch(70% 0.006 80));transition:background .2s,color .2s;white-space:nowrap}
+    .ac-edge-btn.ac-edge-voice{color:var(--accent,oklch(72% 0.20 240));font-family:var(--font-display,'Bebas Neue',sans-serif);font-size:13px;letter-spacing:.15em;background:oklch(72% 0.20 240/0.12)}
+    .ac-edge-btn.ac-edge-voice:hover{background:oklch(72% 0.20 240/0.22)}
+    .ac-edge-btn:hover{color:var(--fg,oklch(95% 0.008 80));background:oklch(100% 0 0/0.06)}
+
+    .ac-mobile-strip{display:none;position:fixed;left:0;right:0;bottom:0;z-index:7000;min-height:46px;padding:6px 12px calc(6px + env(safe-area-inset-bottom));background:oklch(12% 0.01 55/0.94);border-top:1px solid oklch(72% 0.20 240/0.45);backdrop-filter:blur(14px);align-items:center;justify-content:center;gap:8px}
+    .ac-mobile-btn{flex:1 1 0;height:34px;border-radius:999px;border:1px solid oklch(100% 0 0/0.1);background:transparent;color:var(--fg-dim,oklch(72% 0.006 80));font-family:var(--font-body,'DM Mono',monospace);font-size:10px;letter-spacing:.14em;text-transform:uppercase;display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer}
+    .ac-mobile-btn.ac-mobile-voice{border-color:oklch(72% 0.20 240/0.4);background:oklch(72% 0.20 240/0.12);color:var(--accent,oklch(72% 0.20 240));font-family:var(--font-display,'Bebas Neue',sans-serif);font-size:14px;letter-spacing:.16em}
     body.ac-drawer-open .ac-mobile-strip{opacity:0;pointer-events:none}
 
-    .ac-drawer{position:fixed;top:0;right:0;bottom:0;z-index:9000;width:min(420px,100vw);display:flex;flex-direction:column;overflow:hidden;border-left:1px solid oklch(100% 0 0/0.14);box-shadow:-24px 0 60px oklch(0% 0 0/0.45),0 0 60px var(--accent-dim,oklch(72% 0.20 240/0.12));transform:translateX(100%);transition:transform .65s cubic-bezier(.16,1,.3,1);-webkit-font-smoothing:antialiased;isolation:isolate}
-    .ac-drawer.ac-open{transform:translateX(0)}
-    .ac-drawer-glass{position:absolute;inset:0;z-index:0;pointer-events:none;background:oklch(12% 0.01 55/0.85);-webkit-backdrop-filter:blur(50px) saturate(200%) brightness(1.1);backdrop-filter:blur(50px) saturate(200%) brightness(1.1);box-shadow:inset 0 1px 0 oklch(100% 0 0/0.1)}
+    /* Hide overlapping constellation fallback label once the Hero Dual-Entry Glass Pill is mounted */
+    body.ac-dock-mounted .constellation-fallback{opacity:0;pointer-events:none}
+
+    /* Near-Fullscreen Apple-style Translucent Frosted Glass Floating Modal */
+    .ac-drawer{position:fixed;top:50%;left:50%;z-index:9000;width:min(1140px,calc(100vw - 44px));height:min(840px,calc(100dvh - 48px));border-radius:28px;display:flex;flex-direction:column;overflow:hidden;border:1px solid oklch(100% 0 0/0.16);box-shadow:0 36px 96px oklch(0% 0 0/0.58),0 0 90px var(--accent-dim,oklch(72% 0.20 240/0.14));opacity:0;pointer-events:none;transform:translate(-50%,-48%) scale(.96);transition:transform .48s cubic-bezier(.16,1,.3,1),opacity .32s ease;-webkit-font-smoothing:antialiased;isolation:isolate}
+    .ac-drawer.ac-open{opacity:1;pointer-events:auto;transform:translate(-50%,-50%) scale(1)}
+    .ac-drawer-glass{position:absolute;inset:0;z-index:0;pointer-events:none;border-radius:inherit;background:linear-gradient(155deg,oklch(16% 0.018 240/0.58),oklch(10% 0.012 240/0.72));-webkit-backdrop-filter:blur(48px) saturate(195%) brightness(1.08);backdrop-filter:blur(48px) saturate(195%) brightness(1.08);box-shadow:inset 0 1px 0 oklch(100% 0 0/0.22),inset 0 -1px 0 oklch(100% 0 0/0.05)}
     @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.ac-drawer-glass{background:oklch(12% 0.01 55/0.94)}}
     .ac-drawer>.ac-header,.ac-drawer>.ac-debug,.ac-drawer>.ac-body,.ac-drawer>.ac-disclaimer,.ac-drawer>.ac-input-wrap{position:relative;z-index:1;background:transparent}
 
-    .ac-header{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid oklch(25% 0.008 55/0.55);user-select:none}
-    .ac-header-title{font-family:var(--font-display,'Bebas Neue',sans-serif);font-size:20px;letter-spacing:.04em;color:var(--fg,oklch(95% 0.008 80));display:flex;align-items:center;gap:8px}
-    .ac-header-dot{width:8px;height:8px;border-radius:50%;background:var(--accent,oklch(72% 0.20 240));transition:background .3s}
+    .ac-header{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;padding:18px 28px;border-bottom:1px solid oklch(100% 0 0/0.08);user-select:none}
+    .ac-header-title{font-family:var(--font-display,'Bebas Neue',sans-serif);font-size:22px;letter-spacing:.06em;color:var(--fg,oklch(95% 0.008 80));display:flex;align-items:center;gap:10px}
+    .ac-header-dot{width:8px;height:8px;border-radius:50%;background:var(--accent,oklch(72% 0.20 240));box-shadow:0 0 12px var(--accent,oklch(72% 0.20 240));transition:background .3s}
     .ac-header-dot.thinking{animation:ac-pulse-dot .8s ease-in-out infinite}
     @keyframes ac-pulse-dot{0%,100%{opacity:1}50%{opacity:.3}}
     .ac-header-actions{display:flex;gap:8px;align-items:center;cursor:default}
-    .ac-btn{background:none;border:1px solid oklch(30% 0.008 55);color:var(--fg-dim,oklch(55% 0.006 80));font-family:var(--font-body,'DM Mono',monospace);font-size:10px;letter-spacing:.1em;text-transform:uppercase;padding:4px 10px;border-radius:4px;cursor:pointer;transition:border-color .2s,color .2s}
-    .ac-btn:hover{border-color:var(--accent,oklch(72% 0.20 240));color:var(--fg,oklch(95% 0.008 80))}
-    .ac-status{font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--fg-dim,oklch(55% 0.006 80))}
+    .ac-btn{background:oklch(100% 0 0/0.04);border:1px solid oklch(100% 0 0/0.12);color:var(--fg-dim,oklch(68% 0.006 80));font-family:var(--font-body,'DM Mono',monospace);font-size:10px;letter-spacing:.1em;text-transform:uppercase;padding:6px 13px;border-radius:999px;cursor:pointer;transition:border-color .2s,color .2s,background .2s}
+    .ac-btn:hover{border-color:var(--accent,oklch(72% 0.20 240));color:var(--fg,oklch(95% 0.008 80));background:oklch(100% 0 0/0.08)}
+    .ac-status{font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--fg-dim,oklch(55% 0.006 80));margin-right:4px}
     .ac-status.active{color:var(--accent,oklch(72% 0.20 240))}
     .ac-status.error{color:oklch(72% 0.20 30)}
-    .ac-debug{padding:0 18px;border-top:1px solid oklch(25% 0.008 55/0);display:grid;gap:0;max-height:0;overflow:hidden;opacity:0;transition:padding .25s ease,gap .25s ease,max-height .25s ease,opacity .2s ease,border-color .2s ease}
-   .ac-debug.ac-debug-active{padding:12px 18px 0;gap:8px;max-height:320px;opacity:1;border-top-color:oklch(100% 0 0/0.04)}
+    .ac-debug{padding:0 28px;border-top:1px solid oklch(25% 0.008 55/0);display:grid;gap:0;max-height:0;overflow:hidden;opacity:0;transition:padding .25s ease,gap .25s ease,max-height .25s ease,opacity .2s ease,border-color .2s ease}
+   .ac-debug.ac-debug-active{padding:12px 28px 0;gap:8px;max-height:320px;opacity:1;border-top-color:oklch(100% 0 0/0.06)}
     .ac-debug-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
     .ac-debug-label{font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--fg-dim,oklch(55% 0.006 80))}
     .ac-debug-chip{font-size:10px;line-height:1.35;padding:4px 8px;border-radius:999px;border:1px solid oklch(30% 0.008 55);background:oklch(100% 0 0/0.03);color:var(--fg,oklch(95% 0.008 80))}
     .ac-debug-chip.dim{color:var(--fg-dim,oklch(55% 0.006 80))}
     .ac-debug-note{font-size:9px;line-height:1.45;color:var(--fg-dim,oklch(55% 0.006 80))}
 
-    .ac-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:16px 18px;display:flex;flex-direction:column;gap:10px;scroll-behavior:smooth;scrollbar-width:none;-ms-overflow-style:none}
+    .ac-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;width:100%;max-width:820px;margin:0 auto;padding:24px 28px;display:flex;flex-direction:column;gap:14px;scroll-behavior:smooth;scrollbar-width:none;-ms-overflow-style:none}
     .ac-body::-webkit-scrollbar{display:none}
 
     /* Messages — solid 100% opaque bubbles over frosted panel */
@@ -182,9 +215,9 @@
     @keyframes ac-fade-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
 
     /* Input */
-    .ac-disclaimer{flex:0 0 auto;padding:6px 18px 0;font-family:var(--font-body,'DM Mono',monospace);font-size:8px;line-height:1.45;color:oklch(45% 0.006 80);text-align:center;border-top:1px solid oklch(25% 0.008 55/0.45)}
-    .ac-input-wrap{flex:0 0 auto;display:flex;align-items:flex-end;gap:10px;padding:12px 18px;border-top:1px solid oklch(25% 0.008 55/0.55)}
-    .ac-input{flex:1 1 auto;background:oklch(16% 0.01 55);border:1px solid oklch(25% 0.008 55);border-radius:6px;padding:10px 12px;font-family:var(--font-body,'DM Mono',monospace);font-size:12px;color:var(--fg,oklch(95% 0.008 80));outline:none;resize:none;line-height:1.5;max-height:132px;overflow-y:auto;transition:border-color .2s;scrollbar-width:thin;scrollbar-color:oklch(72% 0.20 240 / 0.32) transparent}
+    .ac-disclaimer{flex:0 0 auto;width:100%;max-width:820px;margin:0 auto;padding:8px 28px 0;font-family:var(--font-body,'DM Mono',monospace);font-size:9px;line-height:1.45;color:oklch(52% 0.006 80);text-align:center;border-top:1px solid oklch(100% 0 0/0.07)}
+    .ac-input-wrap{flex:0 0 auto;width:100%;max-width:820px;margin:0 auto;display:flex;align-items:flex-end;gap:10px;padding:14px 28px 20px}
+    .ac-input{flex:1 1 auto;background:oklch(14% 0.012 240/0.72);border:1px solid oklch(100% 0 0/0.12);border-radius:14px;padding:12px 16px;font-family:var(--font-body,'DM Mono',monospace);font-size:13px;color:var(--fg,oklch(95% 0.008 80));outline:none;resize:none;line-height:1.5;max-height:132px;overflow-y:auto;transition:border-color .2s;scrollbar-width:thin;scrollbar-color:oklch(72% 0.20 240 / 0.32) transparent}
     .ac-input:focus{border-color:var(--accent,oklch(72% 0.20 240))}
     .ac-input::placeholder{color:oklch(40% 0.006 80)}
     .ac-input::-webkit-scrollbar{width:5px}
@@ -207,16 +240,19 @@
     @media(hover:none),(pointer:coarse){
       .ac-fluid-hit{cursor:pointer}
       .ac-mobile-strip{display:flex}
-      .ac-strip{display:none}
+      .ac-strip,.ac-edge-dock{display:none}
     }
-    @media(max-width:480px){
-      .ac-drawer{width:100vw}
-      .ac-header{padding:12px 14px;touch-action:pan-y}
-      .ac-body{padding:12px 14px;gap:8px;-webkit-overflow-scrolling:touch}
-      .ac-msg{max-width:92%;font-size:11px}
-      .ac-msg-agent{max-height:min(50dvh,420px)}
-      .ac-input-wrap{padding:10px 14px max(10px,env(safe-area-inset-bottom))}
-      .ac-disclaimer{padding:6px 14px 0;font-size:7px}
+    @media(max-width:768px){
+      .ac-hero-dock{margin-top:16px;align-self:flex-start}
+    }
+    @media(max-width:640px){
+      .ac-drawer{width:calc(100vw - 16px);height:calc(100dvh - 16px);border-radius:22px}
+      .ac-header{padding:14px 16px;touch-action:pan-y}
+      .ac-body{padding:14px 16px;gap:10px;-webkit-overflow-scrolling:touch}
+      .ac-msg{max-width:92%;font-size:12px}
+      .ac-msg-agent{max-height:min(52dvh,420px)}
+      .ac-input-wrap{padding:10px 16px max(12px,env(safe-area-inset-bottom))}
+      .ac-disclaimer{padding:6px 16px 0;font-size:8px}
       .ac-header-title{font-size:18px}
       .ac-btn{padding:6px 10px}
     }
@@ -235,10 +271,17 @@
   stripBtn.className = 'ac-strip';
   stripBtn.setAttribute('aria-label', "Ask Simon — open chat");
 
-  const mobileStrip = document.createElement('button');
+  const edgeDock = document.createElement('div');
+  edgeDock.className = 'ac-edge-dock';
+  edgeDock.setAttribute('role', 'group');
+  edgeDock.setAttribute('aria-label', "Talk or chat with Simon's digital twin");
+  edgeDock.innerHTML = `<button class="ac-edge-trigger" type="button" aria-label="Talk live with Simon's digital twin"><span class="ac-wave-bars" aria-hidden="true"><i></i><i></i><i></i></span></button><div class="ac-edge-actions"><button class="ac-edge-btn ac-edge-voice" type="button">Talk Live</button><button class="ac-edge-btn ac-edge-chat" type="button">Chat</button></div>`;
+
+  const mobileStrip = document.createElement('div');
   mobileStrip.className = 'ac-mobile-strip';
-  mobileStrip.type = 'button';
-  mobileStrip.textContent = 'Ask Simon';
+  mobileStrip.setAttribute('role', 'group');
+  mobileStrip.setAttribute('aria-label', "Ask Simon's digital twin");
+  mobileStrip.innerHTML = `<button class="ac-mobile-btn ac-mobile-voice" type="button"><span class="ac-wave-bars" aria-hidden="true"><i></i><i></i><i></i></span><span>Talk Live</span></button><button class="ac-mobile-btn ac-mobile-chat" type="button">Chat</button>`;
 
   const panel = document.createElement('div');
   panel.className = 'ac-drawer';
@@ -248,6 +291,7 @@
 
   document.body.appendChild(scrim);
   document.body.appendChild(stripBtn);
+  document.body.appendChild(edgeDock);
   document.body.appendChild(mobileStrip);
   document.body.appendChild(panel);
 
@@ -629,10 +673,14 @@
     try { localStorage.setItem('ac-tap-hint-dismissed', '1'); } catch (_) { /* ignore */ }
   }
 
-  function openFromFluidField(clientX, clientY) {
+  function openFromFluidField(clientX, clientY, preferText) {
     hideTapHint();
     showClickRipple(clientX, clientY);
-    openPanel();
+    if (preferText) {
+      openPanel();
+    } else {
+      window.dispatchEvent(new CustomEvent('simon-chat:open-voice'));
+    }
   }
 
   function initFluidEntry() {
@@ -648,10 +696,52 @@
       if (!localStorage.getItem('ac-tap-hint-dismissed')) {
         tapHintEl = document.createElement('span');
         tapHintEl.className = 'ac-fluid-tap-hint';
-        tapHintEl.textContent = document.getElementById('knowledge-constellation-controls') ? 'EXPLORE TOPICS' : 'TAP TO ASK';
+        tapHintEl.textContent = document.getElementById('knowledge-constellation-controls') ? 'EXPLORE OR TALK' : 'TAP TO ASK';
         host.appendChild(tapHintEl);
       }
     } catch (_) { /* ignore */ }
+
+    // Inject Hero Dual-Entry Glass Pill (Talk Live + Chat) cleanly into .hero-bottom
+    const heroBottom = document.querySelector('#hero .hero-bottom');
+    if (heroBottom && !heroBottom.querySelector('.ac-hero-dock')) {
+      const heroDock = document.createElement('div');
+      heroDock.className = 'ac-hero-dock';
+      heroDock.setAttribute('role', 'group');
+      heroDock.setAttribute('aria-label', "Talk live or chat with Simon's digital twin");
+      heroDock.innerHTML = `<button class="ac-dock-voice" type="button"><span class="ac-wave-bars" aria-hidden="true"><i></i><i></i><i></i></span><span>TALK LIVE</span></button><span class="ac-dock-sep" aria-hidden="true"></span><button class="ac-dock-chat" type="button">Chat</button>`;
+      const scrollHint = heroBottom.querySelector('.hero-scroll');
+      if (scrollHint) heroBottom.insertBefore(heroDock, scrollHint);
+      else heroBottom.appendChild(heroDock);
+      document.body.classList.add('ac-dock-mounted');
+
+      const dockVoiceBtn = heroDock.querySelector('.ac-dock-voice');
+      const dockChatBtn = heroDock.querySelector('.ac-dock-chat');
+      if (dockVoiceBtn) {
+        dockVoiceBtn.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          openFromFluidField(ev.clientX, ev.clientY, false);
+        });
+      }
+      if (dockChatBtn) {
+        dockChatBtn.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          openFromFluidField(ev.clientX, ev.clientY, true);
+        });
+      }
+    }
+
+    // Track when visitor scrolls past #hero to reveal the subtle right-edge ear-tab
+    const heroEl = document.getElementById('hero');
+    if (heroEl && typeof IntersectionObserver === 'function') {
+      const heroObs = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          document.body.classList.toggle('ac-past-hero', !entry.isIntersecting);
+        });
+      }, { threshold: 0.12 });
+      heroObs.observe(heroEl);
+    }
 
     host.appendChild(fluidHitEl);
 
@@ -1608,7 +1698,9 @@
     document.body.classList.add('ac-drawer-open');
     setMobileScrollLock(true);
     panel.setAttribute('aria-hidden', 'false');
-    inputEl.focus({ preventScroll: true });
+    if (!opts.skipFocus) {
+      inputEl.focus({ preventScroll: true });
+    }
     window.dispatchEvent(new CustomEvent('simon-chat:state', { detail: { open: true } }));
   }
   function closePanel() {
@@ -1931,15 +2023,31 @@
 
     document.addEventListener('click', function (e) {
       if (isOpen || !inFluidZone) return;
-      if (e.target.closest('.ac-drawer, .ac-scrim, nav, .ac-strip, .ac-mobile-strip, #knowledge-constellation-controls, #tweaks-panel, #blog-modal, #blog-reader')) return;
+      if (e.target.closest('.ac-drawer, .ac-scrim, nav, .ac-strip, .ac-edge-dock, .ac-hero-dock, .ac-mobile-strip, #knowledge-constellation-controls, #tweaks-panel, #blog-modal, #blog-reader')) return;
       if (!pointInFluid(e.clientX, e.clientY)) return;
       e.preventDefault();
       openFromFluidField(e.clientX, e.clientY);
     });
   }
 
-  stripBtn.addEventListener('click', openPanel);
-  mobileStrip.addEventListener('click', openPanel);
+  function openVoiceDirect(e) {
+    if (e) { e.preventDefault(); e.stopPropagation(); }
+    hideTapHint();
+    window.dispatchEvent(new CustomEvent('simon-chat:open-voice'));
+  }
+
+  stripBtn.addEventListener('click', openVoiceDirect);
+  const edgeTrigger = edgeDock.querySelector('.ac-edge-trigger');
+  const edgeVoiceBtn = edgeDock.querySelector('.ac-edge-voice');
+  const edgeChatBtn = edgeDock.querySelector('.ac-edge-chat');
+  if (edgeTrigger) edgeTrigger.addEventListener('click', openVoiceDirect);
+  if (edgeVoiceBtn) edgeVoiceBtn.addEventListener('click', openVoiceDirect);
+  if (edgeChatBtn) edgeChatBtn.addEventListener('click', function (e) { e.stopPropagation(); openPanel(); });
+
+  const mobileVoiceBtn = mobileStrip.querySelector('.ac-mobile-voice');
+  const mobileChatBtn = mobileStrip.querySelector('.ac-mobile-chat');
+  if (mobileVoiceBtn) mobileVoiceBtn.addEventListener('click', openVoiceDirect);
+  if (mobileChatBtn) mobileChatBtn.addEventListener('click', function (e) { e.stopPropagation(); openPanel(); });
   scrim.addEventListener('click', closePanel);
   closeBtn.addEventListener('click', closePanel);
   saveBtn.addEventListener('click', saveChatMarkdown);

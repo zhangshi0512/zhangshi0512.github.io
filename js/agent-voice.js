@@ -38,8 +38,11 @@
         flex-direction: column;
         align-items: center;
         justify-content: space-between;
-        padding: 18px 20px 16px;
-        gap: 12px;
+        width: 100%;
+        max-width: 820px;
+        margin: 0 auto;
+        padding: 24px 28px 28px;
+        gap: 18px;
         overflow: hidden;
       }
       .ac-drawer.ac-voice-active > .ac-voice-stage {
@@ -114,8 +117,8 @@
 
       .ac-voice-orb-wrap {
         position: relative;
-        width: 220px;
-        height: 220px;
+        width: min(290px, 38vh);
+        height: min(290px, 38vh);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -124,49 +127,50 @@
         -webkit-tap-highlight-color: transparent;
       }
       .ac-voice-orb-canvas {
-        width: 220px;
-        height: 220px;
+        width: 100%;
+        height: 100%;
         display: block;
       }
       .ac-voice-orb-hint {
         position: absolute;
         bottom: 6px;
         font-family: var(--font-display, 'Bebas Neue', sans-serif);
-        font-size: 11px;
-        letter-spacing: .22em;
-        color: var(--fg-dim, oklch(55% 0.006 80));
+        font-size: 12px;
+        letter-spacing: .24em;
+        color: var(--fg-dim, oklch(62% 0.006 80));
         pointer-events: none;
         text-transform: uppercase;
-        opacity: .85;
+        opacity: .9;
       }
 
       .ac-voice-caption-box {
         width: 100%;
-        min-height: 78px;
-        max-height: 140px;
+        max-width: 680px;
+        min-height: 84px;
+        max-height: 180px;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
         text-align: center;
-        gap: 8px;
-        padding: 0 6px;
+        gap: 10px;
+        padding: 0 12px;
       }
       .ac-voice-caption {
         font-family: var(--font-body, 'DM Mono', monospace);
-        font-size: 12px;
-        line-height: 1.65;
-        color: var(--fg, oklch(95% 0.008 80));
-        max-height: 98px;
+        font-size: 15px;
+        line-height: 1.75;
+        color: var(--fg, oklch(96% 0.008 80));
+        max-height: 132px;
         overflow-y: auto;
         scrollbar-width: none;
         word-break: break-word;
       }
       .ac-voice-caption::-webkit-scrollbar { display: none; }
       .ac-voice-caption.dim {
-        color: var(--fg-dim, oklch(62% 0.006 80));
+        color: var(--fg-dim, oklch(66% 0.006 80));
         font-style: italic;
-        font-size: 11px;
+        font-size: 13px;
       }
       .ac-voice-sources {
         display: flex;
@@ -2767,6 +2771,9 @@
         targetLevel = 0.06 + 0.03 * Math.sin(t * 1.6);
       }
       smoothLevel += (targetLevel - smoothLevel) * 0.16;
+      if (window.__heroFluid && typeof window.__heroFluid.setVoiceActivity === 'function') {
+        window.__heroFluid.setVoiceActivity(smoothLevel, state);
+      }
 
       ctx.clearRect(0, 0, w, h);
 
@@ -2826,13 +2833,13 @@
 
     // ─── Mode Activation / Deactivation ──────────────────────
     function enterVoiceMode(autoStart) {
-      if (!bridge.isOpen()) bridge.openPanel();
+      if (!bridge.isOpen()) bridge.openPanel({ skipFocus: true });
       ensureAudioContext();
       readAccentRgb();
       voiceModeActive = true;
       panel.classList.add('ac-voice-active');
       voiceToggleBtn.classList.add('ac-voice-active-btn');
-      voiceToggleBtn.textContent = 'Text';
+      voiceToggleBtn.textContent = 'Text Mode';
       if (!hasAnySpeechInput()) fallbackForm.classList.add('visible');
       if (!orbRaf) orbRaf = requestAnimationFrame(drawOrb);
       if (duplexEnabled) {
@@ -2855,10 +2862,13 @@
       releaseMicStream();
       panel.classList.remove('ac-voice-active');
       voiceToggleBtn.classList.remove('ac-voice-active-btn');
-      voiceToggleBtn.textContent = 'Voice';
+      voiceToggleBtn.textContent = 'Voice Mode';
       if (orbRaf) {
         cancelAnimationFrame(orbRaf);
         orbRaf = 0;
+      }
+      if (window.__heroFluid && typeof window.__heroFluid.setVoiceActivity === 'function') {
+        window.__heroFluid.setVoiceActivity(0, null);
       }
       bridge.setStatus('Ready', '');
     }
@@ -2922,6 +2932,10 @@
     if (voiceInputBtn) {
       voiceInputBtn.addEventListener('click', () => enterVoiceMode(true));
     }
+
+    window.addEventListener('simon-chat:open-voice', () => {
+      enterVoiceMode(true);
+    });
 
     toTextBtn.addEventListener('click', exitVoiceMode);
     orbWrap.addEventListener('click', handlePrimaryAction);

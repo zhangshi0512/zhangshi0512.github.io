@@ -39,6 +39,10 @@
   let rafId = 0;
   let running = false;
   let chatOpen = false;
+  let voiceActive = false;
+  let voiceLevel = 0;
+  let smoothVoiceLevel = 0;
+  let voiceState = null;
   let startTime = performance.now();
   let constellation = null;
   let activeNodeId = null;
@@ -675,6 +679,8 @@
     const t = time - startTime;
     const mx = mouse.active ? mouse.x * width * 0.04 : 0;
     const my = mouse.active ? mouse.y * height * 0.03 : 0;
+    smoothVoiceLevel += ((voiceActive ? voiceLevel : 0) - smoothVoiceLevel) * 0.18;
+    const listenTint = voiceActive && voiceState === 'listening';
 
     ctx.save();
     ctx.filter = 'blur(34px)';
@@ -686,18 +692,28 @@
         x += (attract.x - x) * 0.045;
         y += (attract.y - y) * 0.045;
       }
-      const gradient = ctx.createRadialGradient(x, y, 0, x, y, orb.r);
-      gradient.addColorStop(0, rgba(orb.color, orb.alpha));
-      gradient.addColorStop(0.45, rgba(orb.color, orb.alpha * 0.55));
-      gradient.addColorStop(1, rgba(orb.color, 0));
+      const radius = orb.r * (1 + smoothVoiceLevel * 0.34);
+      const alpha = Math.min(0.92, orb.alpha * (1 + smoothVoiceLevel * 0.52));
+      const color = listenTint
+        ? [
+            Math.round(orb.color[0] * 0.45 + 110 * 0.55),
+            Math.round(orb.color[1] * 0.45 + 225 * 0.55),
+            Math.round(orb.color[2] * 0.45 + 170 * 0.55),
+          ]
+        : orb.color;
+      const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
+      gradient.addColorStop(0, rgba(color, alpha));
+      gradient.addColorStop(0.45, rgba(color, alpha * 0.55));
+      gradient.addColorStop(1, rgba(color, 0));
       ctx.fillStyle = gradient;
       ctx.beginPath();
-      ctx.arc(x, y, orb.r, 0, Math.PI * 2);
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
       ctx.fill();
     });
     ctx.restore();
 
     if (!reducedMotion) {
+      const speedBoost = 1 + smoothVoiceLevel * 2.2;
       particles.forEach(function (particle) {
         if (attract.active) {
           particle.vx += (attract.x - particle.x) * 0.003;
@@ -705,17 +721,18 @@
           particle.vx *= 0.97;
           particle.vy *= 0.97;
         }
-        particle.x += particle.vx;
-        particle.y += particle.vy;
+        particle.x += particle.vx * speedBoost;
+        particle.y += particle.vy * speedBoost;
         if (particle.x < -4) particle.x = width + 4;
         if (particle.x > width + 4) particle.x = -4;
         if (particle.y < -4) particle.y = height + 4;
         if (particle.y > height + 4) particle.y = -4;
-        ctx.fillStyle = rgba(accentRgb, particle.a);
+        const pColor = listenTint ? [110, 225, 170] : accentRgb;
+        ctx.fillStyle = rgba(pColor, Math.min(1, particle.a * (1 + smoothVoiceLevel * 0.8)));
         ctx.beginPath();
         ctx.arc(particle.x, particle.y, particle.r, 0, Math.PI * 2);
         ctx.fill();
-        if (particle.spark) drawSpark(ctx, particle.x, particle.y, 3.2, particle.a * 0.8);
+        if (particle.spark) drawSpark(ctx, particle.x, particle.y, 3.2 + smoothVoiceLevel * 2, particle.a * 0.85);
       });
     }
 
@@ -738,7 +755,7 @@
   }
 
   function start() {
-    if (running || chatOpen) return;
+    if (running || (chatOpen && !voiceActive)) return;
     running = true;
     lastPhysicsTime = 0;
     rafId = requestAnimationFrame(loop);
@@ -908,7 +925,7 @@
   window.addEventListener('resize', resize);
   window.addEventListener('simon-chat:state', function (event) {
     chatOpen = !!(event.detail && event.detail.open);
-    if (chatOpen) stop();
+    if (chatOpen && !voiceActive) stop();
     else start();
   });
 
@@ -934,6 +951,13 @@
       attract.x = x;
       attract.y = y;
       attract.active = !!active;
+    },
+    setVoiceActivity: function (level, state) {
+      voiceActive = !!state;
+      voiceState = state || null;
+      voiceLevel = clamp(Number(level) || 0, 0, 1);
+      if (voiceActive) start();
+      else if (chatOpen) stop();
     },
     focusTopic: function (nodeId) {
       if (constellation && constellation.nodeById.has(nodeId)) setActiveNode(nodeId);
