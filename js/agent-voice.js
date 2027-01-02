@@ -435,6 +435,7 @@
       setTimeout(async () => {
         for (const item of phrases) {
           if (!voiceModeActive) return;
+          if (state !== 'idle' || isTranscribingSTT || duplexCapturing) return;
           const cacheKey = item.lang + '::' + item.text;
           if (ttsCacheGet(cacheKey)) continue;
           const ctx = ensureAudioContext();
@@ -453,7 +454,7 @@
             console.log('[agent-voice] ack prewarmed:', { lang: item.lang, text: item.text, durationSec: Number(buf.duration.toFixed(2)) });
           } catch {}
         }
-      }, 900);
+      }, 3500);
     }
 
     // ─── AudioContext Helpers ────────────────────────────────
@@ -720,6 +721,7 @@
       let activeSource = null;
       let streamFinished = false;
       let currentTurnId = 0;
+      let pumpSeq = 0;
       let onAllFinished = null;
       let inFlightFetches = 0;
       const MAX_PREFETCH = 2;
@@ -745,6 +747,7 @@
       }
 
       function stop() {
+        pumpSeq++;
         items.length = 0;
         currentItem = null;
         playing = false;
@@ -912,8 +915,9 @@
         if (playing) return;
         playing = true;
         const myTurn = currentTurnId;
+        const myPump = ++pumpSeq;
 
-        while (items.length > 0 && myTurn === turnId) {
+        while (items.length > 0 && myTurn === turnId && myPump === pumpSeq) {
           kickPrefetch();
           const next = items.shift();
           currentItem = next;
@@ -921,7 +925,7 @@
             next.bufferPromise = fetchTTSBuffer(next.text, next.lang, next.signal);
           }
           const result = await next.bufferPromise;
-          if (myTurn !== turnId || !result || result.aborted || result.empty) {
+          if (myTurn !== turnId || myPump !== pumpSeq || !result || result.aborted || result.empty) {
             if (currentItem === next) currentItem = null;
             continue;
           }
@@ -968,7 +972,11 @@
               muted: isMuted,
             });
             await new Promise((resolve) => {
-              if (myTurn !== turnId) { resolve(); return; }
+              if (myTurn !== turnId || myPump !== pumpSeq) { resolve(); return; }
+              if (activeSource) {
+                try { activeSource.onended = null; activeSource.stop(); } catch {}
+                activeSource = null;
+              }
               const src = audioCtx.createBufferSource();
               src.buffer = result.audioBuffer;
               src.connect(masterGain);
@@ -983,17 +991,24 @@
               }
             });
           } else if (result.fallback) {
-            await playSpeechSynthesisFallback(result.text, result.lang);
+            if (myTurn === turnId && myPump === pumpSeq) {
+              await playSpeechSynthesisFallback(result.text, result.lang);
+            }
           }
           if (currentItem === next) currentItem = null;
         }
 
-        currentItem = null;
-        playing = false;
-        if (myTurn === turnId && streamFinished && items.length === 0 && onAllFinished) {
-          const cb = onAllFinished;
-          onAllFinished = null;
-          cb();
+        // Only clear shared playback flags if THIS pump is still the active one!
+        // Prevents a stale aborted pump from wiping `playing = false` on a newer turn
+        // and accidentally spawning a second overlapping pump.
+        if (myPump === pumpSeq && myTurn === currentTurnId) {
+          currentItem = null;
+          playing = false;
+          if (myTurn === turnId && streamFinished && items.length === 0 && onAllFinished) {
+            const cb = onAllFinished;
+            onAllFinished = null;
+            cb();
+          }
         }
       }
 
@@ -1072,11 +1087,11 @@
         if (!voiceModeActive || myTurn !== turnId) return;
         if (!bgJob || bgJob.id !== expectedJobId || bgJob.status !== 'running') return;
         if (isFgBusy()) return;
-        console.log('[agent-voice] bgJob taking >1.2s -> speaking delayed contextual ack:', cleanAck);
+        console.log('[agent-voice] bgJob taking >2.2s -> speaking delayed contextual ack:', cleanAck);
         speakTextImmediate(cleanAck, lang, myTurn, () => {
           finishFgAndMaybeDeliverBg(lang, myTurn, { keepThinkingIfBgRunning: true });
         });
-      }, 1200);
+      }, 2200);
     }
 
     function cancelBgJob() {
@@ -1512,7 +1527,7 @@
       return 'auto';
     }
 
-    async function submitVoiceQuery(query, detectedLang) {
+    async function submitVoiceQuery(query, detectedLang, precomputedRoute) {
       const trimmed = (query || '').trim();
       if (!trimmed) {
         setState('idle');
@@ -1531,41 +1546,42 @@
       setState('thinking');
       setCaption(queryLang === 'zh' ? '理解中…' : 'Listening…', true);
 
-      // Call semantic voice router (Groq gpt-oss-120b low reasoning) to decide intent
-      // without regexes AND without aborting any active background retrieval job.
-      let route = null;
-      try {
-        const routerPayload = {
-          query: trimmed,
-          language: resolvedLang,
-          history: typeof bridge.getHistory === 'function' ? bridge.getHistory() : [],
-          active_bg_job: (bgJob && (bgJob.status === 'running' || bgJob.status === 'ready'))
-            ? {
-                query: bgJob.query,
-                status: bgJob.status,
-                elapsed_ms: Math.round(performance.now() - bgJob.startedAt),
-              }
-            : null,
-        };
-        const t0 = performance.now();
-        const rCtrl = new AbortController();
-        const rTimer = setTimeout(() => rCtrl.abort(), 3200);
-        const resp = await fetch(bridge.getBackend() + '/voice-route', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(routerPayload),
-          signal: rCtrl.signal,
-        });
-        clearTimeout(rTimer);
-        if (myTurn !== turnId || !voiceModeActive) return;
-        if (!resp.ok) throw new Error('voice-route HTTP ' + resp.status);
-        route = await resp.json();
-        console.log('[agent-voice] /voice-route OK:', Math.round(performance.now() - t0) + 'ms', route);
-      } catch (err) {
-        console.warn('[agent-voice] /voice-route failed, falling back to direct /chat:', err);
-        if (myTurn !== turnId || !voiceModeActive) return;
-        sendForegroundVoiceQuery(trimmed, resolvedLang, queryLang, null, true);
-        return;
+      // Call semantic voice router unless /voice-turn already returned a precomputed route!
+      let route = precomputedRoute || null;
+      if (!route) {
+        try {
+          const routerPayload = {
+            query: trimmed,
+            language: resolvedLang,
+            history: typeof bridge.getHistory === 'function' ? bridge.getHistory() : [],
+            active_bg_job: (bgJob && (bgJob.status === 'running' || bgJob.status === 'ready'))
+              ? {
+                  query: bgJob.query,
+                  status: bgJob.status,
+                  elapsed_ms: Math.round(performance.now() - bgJob.startedAt),
+                }
+              : null,
+          };
+          const t0 = performance.now();
+          const rCtrl = new AbortController();
+          const rTimer = setTimeout(() => rCtrl.abort(), 3200);
+          const resp = await fetch(bridge.getBackend() + '/voice-route', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(routerPayload),
+            signal: rCtrl.signal,
+          });
+          clearTimeout(rTimer);
+          if (myTurn !== turnId || !voiceModeActive) return;
+          if (!resp.ok) throw new Error('voice-route HTTP ' + resp.status);
+          route = await resp.json();
+          console.log('[agent-voice] /voice-route OK:', Math.round(performance.now() - t0) + 'ms', route);
+        } catch (err) {
+          console.warn('[agent-voice] /voice-route failed, falling back to direct /chat:', err);
+          if (myTurn !== turnId || !voiceModeActive) return;
+          sendForegroundVoiceQuery(trimmed, resolvedLang, queryLang, null, true);
+          return;
+        }
       }
 
       const intent = route && route.intent ? String(route.intent) : 'check_kb';
@@ -1799,12 +1815,36 @@
     function encodeWav16k(floatChunks, inputRate) {
       let totalLen = 0;
       for (let i = 0; i < floatChunks.length; i++) totalLen += floatChunks[i].length;
-      const merged = new Float32Array(totalLen);
+      const mergedFull = new Float32Array(totalLen);
       let offset = 0;
       for (let i = 0; i < floatChunks.length; i++) {
-        merged.set(floatChunks[i], offset);
+        mergedFull.set(floatChunks[i], offset);
         offset += floatChunks[i].length;
       }
+
+      // Trim leading/trailing dead silence (>160ms padding kept) to shrink upload payload by ~25-40%
+      const winSize = Math.max(160, Math.floor(inputRate * 0.02));
+      const padSamples = Math.floor(inputRate * 0.16);
+      let firstActive = 0;
+      let lastActive = totalLen;
+      let foundActive = false;
+      for (let pos = 0; pos < totalLen; pos += winSize) {
+        const end = Math.min(totalLen, pos + winSize);
+        let sq = 0;
+        for (let k = pos; k < end; k++) sq += mergedFull[k] * mergedFull[k];
+        const rms = Math.sqrt(sq / Math.max(1, end - pos));
+        if (rms > 0.008) {
+          if (!foundActive) {
+            firstActive = Math.max(0, pos - padSamples);
+            foundActive = true;
+          }
+          lastActive = Math.min(totalLen, end + padSamples);
+        }
+      }
+      const merged = foundActive && (lastActive - firstActive) >= Math.floor(inputRate * 0.25)
+        ? mergedFull.subarray(firstActive, lastActive)
+        : mergedFull;
+      totalLen = merged.length;
 
       const targetRate = 16000;
       const ratio = inputRate / targetRate;
@@ -1854,10 +1894,21 @@
       return new Blob([buffer], { type: 'audio/wav' });
     }
 
+    async function blobToBase64(blob) {
+      const buf = await blob.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      return btoa(binary);
+    }
+
     async function sendAudioBlobToSTT(blob, maxLevel, keepMicLive) {
       if (!voiceModeActive) return;
       if (blob.size < 1600) {
-        console.warn('[agent-voice] audio clip too small (' + blob.size + ' bytes), skipping /stt');
+        console.warn('[agent-voice] audio clip too small (' + blob.size + ' bytes), skipping /voice-turn');
         setState('idle');
         if (!keepMicLive) {
           setCaption(resolveRecognitionLang().startsWith('zh') ? '录音太短，请点击后说话。' : 'Recording too short — tap and speak.', true);
@@ -1870,35 +1921,96 @@
       setState('thinking');
       setCaption(resolveRecognitionLang().startsWith('zh') ? '正在识别语音…' : 'Transcribing…', true);
       try {
-        const langParam = langPref !== 'auto' ? '?language=' + encodeURIComponent(langPref) : '';
-        const sttUrl = bridge.getBackend() + '/stt' + langParam;
         const t0 = performance.now();
-        console.log('[agent-voice] POST', sttUrl, 'bytes=' + blob.size, 'type=' + blob.type);
-        const resp = await fetch(sttUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': blob.type || 'audio/wav' },
-          body: blob,
-        });
+        let data = null;
+        let usedVoiceTurn = false;
+
+        // Primary fast path: combined POST /voice-turn (STT + Router in 1 RTT; Cloudflare Edge direct to Groq when configured)
+        try {
+          const audioB64 = await blobToBase64(blob);
+          const turnPayload = {
+            audio_b64: audioB64,
+            mime_type: blob.type || 'audio/wav',
+            language: langPref !== 'auto' ? langPref : null,
+            history: typeof bridge.getHistory === 'function' ? bridge.getHistory().slice(-6) : [],
+            active_bg_job: (bgJob && (bgJob.status === 'running' || bgJob.status === 'ready'))
+              ? {
+                  query: bgJob.query,
+                  status: bgJob.status,
+                  elapsed_ms: Math.round(performance.now() - bgJob.startedAt),
+                }
+              : null,
+          };
+          const vtUrl = bridge.getBackend() + '/voice-turn';
+          console.log('[agent-voice] POST', vtUrl, 'wavBytes=' + blob.size, 'b64Bytes=' + audioB64.length);
+          const resp = await fetch(vtUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(turnPayload),
+          });
+          if (resp.status === 404 || resp.status === 405) {
+            console.log('[agent-voice] /voice-turn unavailable (' + resp.status + '), falling back to /stt');
+          } else {
+            if (!resp.ok) {
+              const errText = await resp.text().catch(() => '');
+              console.error('[agent-voice] /voice-turn failed:', resp.status, errText);
+              throw new Error('voice-turn HTTP ' + resp.status);
+            }
+            data = await resp.json();
+            usedVoiceTurn = true;
+          }
+        } catch (vtErr) {
+          if (vtErr && String(vtErr.message || '').startsWith('voice-turn HTTP')) {
+            throw vtErr;
+          }
+          console.warn('[agent-voice] /voice-turn error, falling back to /stt:', vtErr);
+        }
+
+        // Legacy fallback if /voice-turn wasn't available
+        if (!usedVoiceTurn) {
+          const langParam = langPref !== 'auto' ? '?language=' + encodeURIComponent(langPref) : '';
+          const sttUrl = bridge.getBackend() + '/stt' + langParam;
+          console.log('[agent-voice] POST', sttUrl, 'bytes=' + blob.size, 'type=' + blob.type);
+          const resp = await fetch(sttUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': blob.type || 'audio/wav' },
+            body: blob,
+          });
+          if (!resp.ok) {
+            const errText = await resp.text().catch(() => '');
+            console.error('[agent-voice] /stt failed:', resp.status, errText);
+            throw new Error('STT HTTP ' + resp.status);
+          }
+          data = await resp.json();
+        }
+
         const dt = Math.round(performance.now() - t0);
         if (!voiceModeActive) {
-          console.log('[agent-voice] /stt response ignored (voice mode closed)');
+          console.log('[agent-voice] STT response ignored (voice mode closed)');
           return;
         }
         if (myTurn !== turnId) {
-          console.log('[agent-voice] /stt response ignored (turn superseded, myTurn=' + myTurn + ' cur=' + turnId + ')');
+          console.log('[agent-voice] STT response ignored (turn superseded, myTurn=' + myTurn + ' cur=' + turnId + ')');
           return;
         }
-        if (!resp.ok) {
-          const errText = await resp.text().catch(() => '');
-          console.error('[agent-voice] /stt failed:', resp.status, 'ms=' + dt, errText);
-          throw new Error('STT HTTP ' + resp.status);
-        }
-        const data = await resp.json();
         // Reset STT flag BEFORE submitVoiceQuery() calls interruptTurn() (which increments turnId)!
         isTranscribingSTT = false;
-        console.log('[agent-voice] /stt OK:', 'ms=' + dt, data);
+        if (usedVoiceTurn) {
+          console.log('[agent-voice] /voice-turn OK:', {
+            totalMs: dt,
+            sttMs: data && data.stt_ms,
+            routeMs: data && data.route_ms,
+            edge: !!(data && data.edge),
+            provider: data && data.provider,
+            text: data && data.text,
+            intent: data && data.route && data.route.intent,
+          });
+        } else {
+          console.log('[agent-voice] /stt OK:', 'ms=' + dt, data);
+        }
         const text = (data && data.text ? String(data.text) : '').trim();
         const sttLang = data && typeof data.language === 'string' ? data.language : null;
+        const precomputedRoute = (usedVoiceTurn && data && data.route && typeof data.route === 'object') ? data.route : null;
         if (text) {
           clearPendingGrace();
           let combinedText = text;
@@ -1933,7 +2045,8 @@
           // Confirmed real human speech! Discard any paused turn snapshot before handling the new utterance.
           pausedTurn = null;
           setCaption(combinedText, false);
-          submitVoiceQuery(combinedText, combinedLang);
+          // Only reuse precomputedRoute when text was not merged with a prior pendingUtterance
+          submitVoiceQuery(combinedText, combinedLang, hadPending ? null : precomputedRoute);
         } else {
           console.log('[agent-voice] /stt returned empty text (maxMicLevel=' + maxLevel.toFixed(4) + ')');
           const silentMic = maxLevel < 0.002;
