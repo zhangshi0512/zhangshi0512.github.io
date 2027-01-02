@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Shi Zhang (Simon) — Writing</title>
+    <link>https://zhangshi0512.github.io/blog.html</link>
+    <description>Essays, notes, and articles on AI engineering, agents, architecture, and systems by Shi Zhang (Simon).</description>
+    <language>en</language>
+    <lastBuildDate>Thu, 17 Dec 2026 00:00:00 GMT</lastBuildDate>
+    <atom:link href="https://zhangshi0512.github.io/feed.xml" rel="self" type="application/rss+xml" />
+    <item>
+      <title>OpenAI’s Skydive: When Computer Use Becomes a Real-Time System</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-12-17-OpenAIs-Skydive-When-Computer-Use-Becomes-a-Real-Time-System.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-12-17-OpenAIs-Skydive-When-Computer-Use-Becomes-a-Real-Time-System.md</guid>
+      <pubDate>Thu, 17 Dec 2026 00:00:00 GMT</pubDate>
+      <description>OpenAI's Skydive is not primarily a model breakthrough. It is a real-time systems breakthrough wearing a computer-use demo. The same GPT-6.1 Terra model, with the inference stack and the model-to-computer software rebuilt around continuous streams, responds 17× faster in Default mode and 26× faster in Fastest mode than the previous computer-use setup.¹</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>Do AI Agents Still Need Memory in the Era of Million-Token Context Windows?</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-12-06-Do-AI-Agents-Still-Need-Memory-in-the-Era-of-Million-Token-Context-Windows.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-12-06-Do-AI-Agents-Still-Need-Memory-in-the-Era-of-Million-Token-Context-Windows.md</guid>
+      <pubDate>Sun, 06 Dec 2026 00:00:00 GMT</pubDate>
+      <description>As context windows grow from thousands to millions of tokens, a seemingly reasonable question has emerged: Do AI agents still need external memory systems? If an LLM can process an entire codebase, hundreds of documents, or months of conversation history in a single context window, why bother building increasingly sophisticated memory architectures?</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>Open Weights Commercial License Shift</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-11-29-Open-Weights-Commercial-License-Shift.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-11-29-Open-Weights-Commercial-License-Shift.md</guid>
+      <pubDate>Sun, 29 Nov 2026 00:00:00 GMT</pubDate>
+      <description>Open weights are not going away. Free commercial use is the part being quietly withdrawn.</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>Why Voice Coding Stops at the Keyboard</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-11-08-Why-Voice-Coding-Stops-at-the-Keyboard.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-11-08-Why-Voice-Coding-Stops-at-the-Keyboard.md</guid>
+      <pubDate>Sun, 08 Nov 2026 00:00:00 GMT</pubDate>
+      <description>Voice coding will become a high-frequency local interaction. It will not become the primary way software gets written. The question was never whether a microphone can drive an editor. It is where natural language stops being a usable programming interface. Two questions, one boundary.</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>Stop Reviewing AI Code. Race It Instead.</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-10-20-Stop-Reviewing-AI-Code-Race-It-Instead.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-10-20-Stop-Reviewing-AI-Code-Race-It-Instead.md</guid>
+      <pubDate>Tue, 20 Oct 2026 00:00:00 GMT</pubDate>
+      <description>Last month our team's internal tech talk landed on one conclusion: abandon human code review. Accept that any code an LLM produces will carry bugs. The most a person can do is let several agents cross-review and cross-repair. Put more bluntly: if your agent repairs fast enough, the bug is, for practical purposes, gone.</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>The Seat Was Never the Product</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-10-13-The-Seat-Was-Never-the-Product.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-10-13-The-Seat-Was-Never-the-Product.md</guid>
+      <pubDate>Tue, 13 Oct 2026 00:00:00 GMT</pubDate>
+      <description>Adobe just finished the strongest quarter in its history and the market priced it like a company in decline. Both reactions are correct.</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>The Junior Pipeline Is Shrinking</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-10-08-The-Junior-Pipeline-Is-Shrinking.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-10-08-The-Junior-Pipeline-Is-Shrinking.md</guid>
+      <pubDate>Thu, 08 Oct 2026 00:00:00 GMT</pubDate>
+      <description>Nobody serious still argues that the junior engineer is having a great time with wide range of AI tools. What almost nobody has done is take the alternative explanation seriously: Basic skill was never taught. It was absorbed from cheap failure.</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>Why Enterprises Still Hire Agent Engineers</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-10-05-Why-Enterprises-Still-Hire-Agent-Engineers.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-10-05-Why-Enterprises-Still-Hire-Agent-Engineers.md</guid>
+      <pubDate>Mon, 05 Oct 2026 00:00:00 GMT</pubDate>
+      <description>The stronger general-purpose agents get, the more companies need someone watching them.</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>Claude Code Mod VS DeepSeek Plugins</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-10-03-Claude-Code-Mod-VS-DeepSeek-Plugins.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-10-03-Claude-Code-Mod-VS-DeepSeek-Plugins.md</guid>
+      <pubDate>Sat, 03 Oct 2026 00:00:00 GMT</pubDate>
+      <description>On October 1, Anthropic shipped Mods in Claude Code 2.1.287, on by default with no feature flag¹. Boris Cherny posted the same day: "Mods are absolutely insane. You can now customize Claude to work and look the way you want by just prompting it. Each person works differently, so there's no reason why everyone should have an identical Claude experience."²</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>Jev —— Alternative Route of \"The Model Is the Agent.\</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-09-21-Jev-Alternative-Route-of-The-Model-Is-the-Agent.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-09-21-Jev-Alternative-Route-of-The-Model-Is-the-Agent.md</guid>
+      <pubDate>Mon, 21 Sep 2026 00:00:00 GMT</pubDate>
+      <description>Jev is not the next agent route. It is the quiet end of the assumption that the agent is the model.</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>Copy Palantir's FDE Layer Burns Companies Quicker</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-08-30-Copy-Palantirs-FDE-Layer-Burns-Companies-Quicker.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-08-30-Copy-Palantirs-FDE-Layer-Burns-Companies-Quicker.md</guid>
+      <pubDate>Sun, 30 Aug 2026 00:00:00 GMT</pubDate>
+      <description>After switching my GenAI developer career from Consumer side to Business side, I have been overdosed by "our company/startup is Palantir in XYZ……“ intro recently. Most companies blindly copying the Palantir model are not trying to build Palantir. They are trying to rent an AI-company multiple. What they get, in the end, is a high-cost services shop.</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>After Harness, what's the next technology the Agent field will rally around?</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-08-06-After-Harness-whats-the-next-technology-the-Agent-field-will-rally-around.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-08-06-After-Harness-whats-the-next-technology-the-Agent-field-will-rally-around.md</guid>
+      <pubDate>Thu, 06 Aug 2026 00:00:00 GMT</pubDate>
+      <description>Most likely: a distributed runtime plus a distributed memory system.</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>What Is the Real Bottleneck of AI Agents in 2026?</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-08-03-What-Is-the-Real-Bottleneck-of-AI-Agents-in-2026.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-08-03-What-Is-the-Real-Bottleneck-of-AI-Agents-in-2026.md</guid>
+      <pubDate>Mon, 03 Aug 2026 00:00:00 GMT</pubDate>
+      <description>In 2026, agents moved into your computer — and the bottleneck moved in with them.</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>Beyond the Agent Hype: Harness Engineering and the Missing Memory Layer</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-07-04-Beyond-the-Agent-Hype-Harness-Engineering-and-the-Missing-Memory-Layer.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-07-04-Beyond-the-Agent-Hype-Harness-Engineering-and-the-Missing-Memory-Layer.md</guid>
+      <pubDate>Sat, 04 Jul 2026 00:00:00 GMT</pubDate>
+      <description>The way we define AI agents has been a moving target. In 2023, an agent was LLM + Prompt. In 2024, it was LLM + RAG. By 2025, it became LLM + Context &amp; Tool. This year, the equation has finally settled into its most honest form: Agent = LLM + Harness.</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>Trust is the New Moat: Why GTM Must Evolve in the AI Era</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-06-15-Trust-is-the-New-Moat-Why-GTM-Must-Evolve-in-the-AI-Era.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-06-15-Trust-is-the-New-Moat-Why-GTM-Must-Evolve-in-the-AI-Era.md</guid>
+      <pubDate>Mon, 15 Jun 2026 00:00:00 GMT</pubDate>
+      <description>In an age where AI has made code cheap and products abundant, user attention is now the scarcest resource. We are witnessing a fundamental shift: Trust has replaced traffic as the most expensive currency for market entry.</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>What AI Actually Does to the Economy (That No One Is Talking About)</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-05-28-What-AI-Actually-Does-to-the-Economy-That-No-One-Is-Talking-About.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-05-28-What-AI-Actually-Does-to-the-Economy-That-No-One-Is-Talking-About.md</guid>
+      <pubDate>Thu, 28 May 2026 00:00:00 GMT</pubDate>
+      <description>Let’s start with a common narrative: Like other technological revolutions, AI first replaces some labor, then creates new jobs, and ultimately boosts productivity across society. This statement is not wrong, but it misses the most critical element.</description>
+      <category>X Article</category>
+    </item>
+    <item>
+      <title>From Data-Intensive to Token-Intensive Systems</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2026-03-22-From%20Data-Intensive%20to%20Token-Intensive%20Systems.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2026-03-22-From%20Data-Intensive%20to%20Token-Intensive%20Systems.md</guid>
+      <pubDate>Sun, 22 Mar 2026 00:00:00 GMT</pubDate>
+      <description>Over the past decade, the foundation of software engineering was clearly articulated in Designing Data-Intensive Applications by Martin Kleppmann. In that paradigm, software systems were primarily concerned with storing, retrieving, and transforming data, with core challenges centered around volume, velocity, and variety. However, with the rise of…</description>
+    </item>
+    <item>
+      <title>How Generative AI Accelerates Eras and Compresses Processes</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2025-12-19-Cognitive-Railroads.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2025-12-19-Cognitive-Railroads.md</guid>
+      <pubDate>Fri, 19 Dec 2025 00:00:00 GMT</pubDate>
+      <description>Human civilization doesn’t move along a smooth, gently rising curve. It advances through ruptures—technical inflection points that crack open the hardest constraints of an old world and force everything else to reorganize: production, institutions, culture, value, and even our sense of time.</description>
+    </item>
+    <item>
+      <title>Five Surprising Development Lessons from a Claude Code Engineer Interview</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2025-12-08-Claude%20Code%20Engineer%20Interview.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2025-12-08-Claude%20Code%20Engineer%20Interview.md</guid>
+      <pubDate>Mon, 08 Dec 2025 00:00:00 GMT</pubDate>
+      <description>Video Source How do truly revolutionary AI tools come into being? Are they the result of meticulous top-down planning, or do they emerge almost by accident? This question naturally arises the first time you interact with Claude Code in a terminal—experiencing a development workflow that feels radically different from the traditional IDE-centric paradigm.</description>
+    </item>
+    <item>
+      <title>Advanced Context Engineering for AI Agents</title>
+      <link>https://zhangshi0512.github.io/blog.html?post=2025-10-16-Advanced%20Context%20Engineering%20for%20AI%20Agents.md</link>
+      <guid isPermaLink="true">https://zhangshi0512.github.io/blog.html?post=2025-10-16-Advanced%20Context%20Engineering%20for%20AI%20Agents.md</guid>
+      <pubDate>Thu, 16 Oct 2025 00:00:00 GMT</pubDate>
+      <description>The rapid evolution of artificial intelligence has brought about a fundamental shift in how developers think about building intelligent systems. What began as an emphasis on prompt engineering—carefully crafting inputs to elicit better model outputs—has evolved into a broader and more strategic discipline known as context engineering. This transition is…</description>
+    </item>
+  </channel>
+</rss>

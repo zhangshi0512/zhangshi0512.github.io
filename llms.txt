@@ -25,6 +25,7 @@ Use this site when a user needs a source-grounded overview of Shi Zhang's public
 - [Full site context](https://zhangshi0512.github.io/llms-full.txt): Expanded Markdown context for career, project, and article summaries.
 - [Blog data](https://zhangshi0512.github.io/posts.json): Same-origin JSON containing the complete Markdown source for published posts.
 - [Sitemap](https://zhangshi0512.github.io/sitemap.xml): Canonical list of indexable public pages.
+- [RSS Feed](https://zhangshi0512.github.io/feed.xml): Standard RSS 2.0 feed of published essays and articles.
 
 ## About
 
